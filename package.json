@@ -1,0 +1,28 @@
+{
+  "name": "wanglanhua",
+  "version": "1.0.0",
+  "private": true,
+  "description": "兰花小站（wanglanhua）—— AI 互动剧本平台（支持手机电脑自适应、多账号隔离与剧本防剧透保护）",
+  "type": "commonjs",
+  "scripts": {
+    "dev:front": "vite",
+    "build": "vite build",
+    "start": "node server/index.js",
+    "import": "node scripts/import-excel.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@element-plus/icons-vue": "^2.3.1",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "element-plus": "^2.9.3",
+    "vite": "^6.0.7",
+    "vue": "^3.5.13",
+    "vue-router": "^4.5.0"
+  },
+  "allowScripts": {
+    "esbuild@0.25.12": true
+  }
+}

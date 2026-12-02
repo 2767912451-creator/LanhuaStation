@@ -1,0 +1,116 @@
+// 后端 API 封装
+async function req(url, options = {}) {
+  const resp = await fetch(url, {
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    ...options,
+  });
+  if (!resp.ok) {
+    let msg = resp.statusText;
+    try {
+      const j = await resp.json();
+      msg = j.error || msg;
+    } catch (e) {}
+    const err = new Error(msg);
+    err.status = resp.status;
+    throw err;
+  }
+  return resp.json();
+}
+
+export const api = {
+  // 认证
+  me: () => req('/api/auth/me'),
+  login: (data) => req('/api/auth/login', { method: 'POST', body: JSON.stringify(data) }),
+  register: (data) => req('/api/auth/register', { method: 'POST', body: JSON.stringify(data) }),
+  logout: () => req('/api/auth/logout', { method: 'POST', body: '{}' }),
+
+  // 剧本
+  listScripts: () => req('/api/scripts'),
+  listMyScripts: () => req('/api/my/scripts'),
+  getScript: (id) => req(`/api/scripts/${id}`),
+  getScriptForEdit: (id) => req(`/api/scripts/${id}/full`),
+  createScript: (data) => req('/api/scripts', { method: 'POST', body: JSON.stringify(data) }),
+  updateScript: (id, data) => req(`/api/scripts/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteScript: (id) => req(`/api/scripts/${id}`, { method: 'DELETE' }),
+  importXlsx: async (file) => {
+    const buf = await file.arrayBuffer();
+    const resp = await fetch(`/api/scripts/import-xlsx?name=${encodeURIComponent(file.name.replace(/\.xlsx$/i, ''))}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: buf,
+    });
+    let data = null;
+    try { data = await resp.json(); } catch (e) {}
+    if (!resp.ok) throw new Error((data && data.error) || `导入失败（HTTP ${resp.status}）`);
+    return data;
+  },
+  exportXlsx: (id) => `/api/scripts/${id}/export-xlsx`,
+
+  // 世界线
+  newWorldline: (id, opts) => req(`/api/scripts/${id}/worldlines`, { method: 'POST', body: JSON.stringify(opts || {}) }),
+  getActive: (id) => req(`/api/scripts/${id}/active`),
+  listSaves: (id) => req(`/api/scripts/${id}/saves`),
+  saveWorldline: (id, name) => req(`/api/scripts/${id}/save-worldline`, { method: 'POST', body: JSON.stringify({ name }) }),
+  loadWorldline: (id, file) => req(`/api/scripts/${id}/load-worldline`, { method: 'POST', body: JSON.stringify({ file }) }),
+  deleteSave: (id, file) => req(`/api/scripts/${id}/saves/${file}`, { method: 'DELETE' }),
+  undo: (id) => req(`/api/scripts/${id}/undo`, { method: 'POST', body: '{}' }),
+  regenerate: (id) => req(`/api/scripts/${id}/regenerate`, { method: 'POST', body: '{}' }),
+
+  // 设置
+  getSettings: () => req('/api/settings'),
+  saveSettings: (data) => req('/api/settings', { method: 'POST', body: JSON.stringify(data) }),
+  testAI: (data) => req('/api/settings/test-ai', { method: 'POST', body: JSON.stringify(data || {}) }),
+};
+
+// 回合推演走 SSE 流
+export function streamTurn(scriptId, action, handlers) {
+  const ctrl = new AbortController();
+  const payload = { action };
+  if (handlers.isSystem) payload.isSystem = true;
+  fetch(`/api/scripts/${scriptId}/turn`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal: ctrl.signal,
+  }).then(async (resp) => {
+    if (!resp.ok || !resp.body) {
+      let msg = '推演请求失败';
+      try {
+        const j = await resp.json();
+        msg = j.error || msg;
+      } catch (e) {}
+      handlers.onError?.(msg);
+      return;
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (const line of lines) {
+        const t = line.trim();
+        if (!t.startsWith('data:')) continue;
+        try {
+          const evt = JSON.parse(t.slice(5));
+          if (evt.type === 'delta') handlers.onDelta?.(evt.text);
+          else if (evt.type === 'dice') handlers.onDice?.(evt.dice);
+          else if (evt.type === 'done') handlers.onDone?.(evt.save, evt.stats, evt.parsed, evt.changes, evt.revealed);
+          else if (evt.type === 'error') handlers.onError?.(evt.message);
+        } catch (e) {}
+      }
+    }
+    handlers.onEnd?.();
+  }).catch((e) => {
+    if (e.name !== 'AbortError') handlers.onError?.(String(e.message || e));
+  });
+  return ctrl;
+}
+
+export const CATEGORIES = ['历史', '奇幻', '科幻', '现实', '言情', '脑洞', '玄幻', '仙侠', '怪谈', '悬疑'];
