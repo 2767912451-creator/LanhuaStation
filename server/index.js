@@ -270,6 +270,50 @@ app.get('/api/scripts/:id/export-xlsx', auth.requireAuth, (req, res) => {
   res.send(buf);
 });
 
+function detectImageExt(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return '';
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'png';
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg';
+  if (buf.subarray(0, 4).toString('ascii') === 'GIF8') return 'gif';
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return 'webp';
+  return '';
+}
+
+// 上传剧本本地封面图片（仅作者本人，支持 PNG/JPG/WebP/GIF，最大 5MB）
+app.post('/api/scripts/:id/cover', auth.requireAuth, express.raw({ type: () => true, limit: '5mb' }), (req, res) => {
+  const existing = store.getScript(req.params.id);
+  if (!existing) return res.status(404).json({ error: '剧本不存在' });
+  if (!auth.isScriptOwner(req.user, existing)) {
+    return res.status(403).json({ error: '无权修改他人剧本封面' });
+  }
+  const buf = req.body;
+  if (!Buffer.isBuffer(buf) || !buf.length) return res.status(400).json({ error: '没有收到图片文件' });
+  const ext = detectImageExt(buf);
+  if (!ext) return res.status(400).json({ error: '仅支持 PNG / JPG / WebP / GIF 格式图片' });
+
+  const oldCover = existing.cover;
+  const filename = `cover-${existing.id}-${Date.now()}.${ext}`;
+  fs.writeFileSync(path.join(store.DIRS.uploads, filename), buf);
+  existing.cover = '/uploads/' + filename;
+  store.saveScript(existing);
+  if (oldCover && oldCover !== existing.cover) store.removeCoverFile(oldCover);
+  res.json({ cover: existing.cover });
+});
+
+// 恢复默认生成的 SVG 封面
+app.post('/api/scripts/:id/cover/reset', auth.requireAuth, (req, res) => {
+  const existing = store.getScript(req.params.id);
+  if (!existing) return res.status(404).json({ error: '剧本不存在' });
+  if (!auth.isScriptOwner(req.user, existing)) {
+    return res.status(403).json({ error: '无权修改他人剧本封面' });
+  }
+  const oldCover = existing.cover;
+  generateCover(existing, store.DIRS.uploads);
+  store.saveScript(existing);
+  if (oldCover && oldCover !== existing.cover) store.removeCoverFile(oldCover);
+  res.json({ cover: existing.cover });
+});
+
 // ---------- 世界线（游玩，按用户隔离存档） ----------
 function loadScriptAndActive(scriptId, user) {
   const script = store.getScript(scriptId);
@@ -530,7 +574,7 @@ app.get('/api/settings', (req, res) => {
   const s = store.getSettings(req.user);
   const site = store.getSiteSettings();
   const hasApiConfigured = Boolean(s.ai && s.ai.apiKey && s.ai.baseURL);
-  const siteAiAvailable = Boolean(site.ai && site.ai.allowGuestUse && site.ai.apiKey && site.ai.baseURL);
+  const siteAiAvailable = Boolean(req.user && req.user.allowSharedAI && site.ai && site.ai.apiKey && site.ai.baseURL);
   res.json({
     ...s,
     ai: { ...s.ai, mode: 'api', apiKey: s.ai.apiKey ? '***' : '' },
@@ -549,7 +593,7 @@ app.post('/api/settings', auth.requireAuth, (req, res) => {
   const merged = store.saveSettings(patch, req.user);
   const site = store.getSiteSettings();
   const hasApiConfigured = Boolean(merged.ai && merged.ai.apiKey && merged.ai.baseURL);
-  const siteAiAvailable = Boolean(site.ai && site.ai.allowGuestUse && site.ai.apiKey && site.ai.baseURL);
+  const siteAiAvailable = Boolean(req.user && req.user.allowSharedAI && site.ai && site.ai.apiKey && site.ai.baseURL);
   res.json({
     ...merged,
     ai: { ...merged.ai, mode: 'api', apiKey: merged.ai.apiKey ? '***' : '' },
@@ -562,6 +606,12 @@ app.post('/api/settings', auth.requireAuth, (req, res) => {
 // ---------- 管理员后台（严格仅 admin 可访问，绝不包含用户 API Key 等信息） ----------
 app.get('/api/admin/overview', auth.requireAuth, auth.requireAdmin, (req, res) => {
   res.json(store.getAdminOverview());
+});
+
+app.patch('/api/admin/users/:id/shared-ai', auth.requireAuth, auth.requireAdmin, (req, res) => {
+  const updated = store.setUserSharedAI(req.params.id, Boolean(req.body && req.body.allowSharedAI));
+  if (!updated) return res.status(404).json({ error: '用户不存在' });
+  res.json({ ok: true, user: auth.publicUser(updated) });
 });
 
 // AI 连接测试

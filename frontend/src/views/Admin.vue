@@ -37,7 +37,10 @@
 
     <!-- 用户注册与游玩信息 -->
     <div class="omni-card" style="padding: 18px 20px; margin-bottom: 20px" v-if="overview">
-      <h2 style="margin: 0 0 14px; font-size: 17px">注册用户与游玩详情（点击左侧 ▶ 展开该用户的剧本与存档明细）</h2>
+      <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px">
+        <h2 style="margin: 0; font-size: 17px">注册用户与游玩详情（点击左侧 ▶ 展开该用户的剧本与存档明细）</h2>
+        <span style="font-size: 12.5px; color: var(--omni-text-2)">打开「共享AI」开关后，该用户无需自己填 Key 即可使用你的站点 AI 推演</span>
+      </div>
       <el-table :data="overview.users" size="small" border style="width: 100%">
         <el-table-column type="expand">
           <template #default="{ row }">
@@ -74,22 +77,36 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="username" label="用户名" min-width="120" />
-        <el-table-column prop="displayName" label="昵称" min-width="120" />
-        <el-table-column label="身份" width="90">
+        <el-table-column prop="username" label="用户名" min-width="115" />
+        <el-table-column prop="displayName" label="昵称" min-width="115" />
+        <el-table-column label="身份" width="85">
           <template #default="{ row }">
             <span v-if="row.role === 'admin'" class="role-chip">管理员</span>
             <span v-else style="color: var(--omni-text-2)">玩家</span>
           </template>
         </el-table-column>
-        <el-table-column prop="createdScriptCount" label="自建剧本" width="85" />
-        <el-table-column prop="playedScriptCount" label="玩过剧本" width="85" />
-        <el-table-column prop="totalTurns" label="总回合数" width="85" />
-        <el-table-column prop="totalSnapshots" label="存档快照" width="85" />
-        <el-table-column label="注册时间" width="165">
+        <el-table-column label="共享AI权限" width="120">
+          <template #default="{ row }">
+            <span v-if="row.role === 'admin'" class="owner-badge">站点默认</span>
+            <el-switch
+              v-else
+              v-model="row.allowSharedAI"
+              :loading="!!row._toggling"
+              size="small"
+              active-text="开"
+              inactive-text="关"
+              @change="(val) => toggleSharedAI(row, val)"
+            />
+          </template>
+        </el-table-column>
+        <el-table-column prop="createdScriptCount" label="自建剧本" width="80" />
+        <el-table-column prop="playedScriptCount" label="玩过剧本" width="80" />
+        <el-table-column prop="totalTurns" label="总回合" width="75" />
+        <el-table-column prop="totalSnapshots" label="快照" width="65" />
+        <el-table-column label="注册时间" width="160">
           <template #default="{ row }">{{ fmtTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column label="最近活跃" width="165">
+        <el-table-column label="最近活跃" width="160">
           <template #default="{ row }">{{ fmtTime(row.lastActiveAt) }}</template>
         </el-table-column>
       </el-table>
@@ -134,6 +151,19 @@ const overview = ref(null);
 function fmtTime(ts) {
   if (!ts) return '—';
   return new Date(ts).toLocaleString('zh-CN');
+}
+
+async function toggleSharedAI(row, val) {
+  row._toggling = true;
+  try {
+    await api.setUserSharedAI(row.id, val);
+    ElMessage.success(val ? `已向 ${row.displayName} 开放共享 AI` : `已关闭 ${row.displayName} 的共享 AI`);
+  } catch (e) {
+    row.allowSharedAI = !val;
+    ElMessage.error(e.message || '操作失败');
+  } finally {
+    row._toggling = false;
+  }
 }
 
 async function load(isRefresh = false) {

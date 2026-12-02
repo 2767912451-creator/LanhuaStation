@@ -23,6 +23,20 @@
         <!-- 版本信息 -->
         <template v-if="current === 'basic'">
           <h2>版本与公开设置</h2>
+          <div class="form-row"><label>剧本封面</label>
+            <div class="ctrl" style="display: flex; gap: 16px; align-items: center; flex-wrap: wrap">
+              <img :src="script.cover" alt="剧本封面" style="width: 96px; height: 128px; object-fit: cover; border-radius: 10px; border: 1px solid var(--omni-border); background: var(--omni-surface)" />
+              <div style="display: flex; flex-direction: column; gap: 8px; align-items: flex-start">
+                <div style="display: flex; gap: 8px; flex-wrap: wrap">
+                  <el-upload :show-file-list="false" :before-upload="onUploadCover" accept=".png,.jpg,.jpeg,.webp,.gif">
+                    <el-button size="small" type="primary" plain :loading="uploadingCover">📷 上传本地图片</el-button>
+                  </el-upload>
+                  <el-button size="small" plain :disabled="uploadingCover" @click="onResetCover">恢复默认封面</el-button>
+                </div>
+                <div style="font-size: 12px; color: var(--omni-text-2)">支持 PNG / JPG / WebP / GIF，最大 5MB（上传后立即生效）</div>
+              </div>
+            </div>
+          </div>
           <div class="form-row"><label>剧本名称</label><div class="ctrl"><el-input v-model="script.name" @input="dirty = true" /></div></div>
           <div class="form-row"><label>作者</label><div class="ctrl"><el-input v-model="script.author" @input="dirty = true" /></div></div>
           <div class="form-row"><label>公开游玩</label><div class="ctrl">
@@ -238,6 +252,7 @@ const props = defineProps({ id: String });
 const router = useRouter();
 const script = ref(null);
 const saving = ref(false);
+const uploadingCover = ref(false);
 const dirty = ref(false);
 const current = ref('basic');
 const sections = [
@@ -291,6 +306,37 @@ const tagsText = computed({
 
 function exportXlsx() {
   window.open(api.exportXlsx(props.id), '_blank');
+}
+
+async function onUploadCover(file) {
+  if (file.size > 5 * 1024 * 1024) {
+    ElMessage.warning('图片大小不能超过 5MB');
+    return false;
+  }
+  uploadingCover.value = true;
+  try {
+    const r = await api.uploadCover(props.id, file);
+    script.value.cover = r.cover;
+    ElMessage.success('封面已更新');
+  } catch (e) {
+    ElMessage.error(e.message || '上传失败');
+  } finally {
+    uploadingCover.value = false;
+  }
+  return false;
+}
+
+async function onResetCover() {
+  uploadingCover.value = true;
+  try {
+    const r = await api.resetCover(props.id);
+    script.value.cover = r.cover;
+    ElMessage.success('已恢复默认渐变封面');
+  } catch (e) {
+    ElMessage.error(e.message || '操作失败');
+  } finally {
+    uploadingCover.value = false;
+  }
 }
 
 async function save() {

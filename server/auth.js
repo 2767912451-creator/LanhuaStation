@@ -106,6 +106,7 @@ function publicUser(u) {
     username: u.username,
     displayName: u.displayName || u.username,
     role: u.role || 'user',
+    allowSharedAI: !!u.allowSharedAI,
     createdAt: u.createdAt,
   };
 }

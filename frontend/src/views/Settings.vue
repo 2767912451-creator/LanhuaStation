@@ -18,7 +18,7 @@
     </div>
 
     <div v-else-if="siteAiAvailable" class="omni-card" style="padding: 14px 18px; margin-bottom: 18px; border-color: rgba(232, 162, 59, 0.45); font-size: 13px; color: var(--omni-text-2)">
-      ✨ 站点管理员已开启<b>共享默认 AI</b>，你无需填写 Key 即可直接游玩；如果想用自己的模型或独立额度，请在下方填入并保存。
+      ✨ 管理员已为你开通<b>共享 AI 权限</b>，无需填写 Key 即可直接游玩；如果想用自己的模型或独立额度，请在下方填入并保存。
     </div>
 
     <div v-else class="omni-card" style="padding: 14px 18px; margin-bottom: 18px; border-color: rgba(232, 162, 59, 0.55); background: rgba(232, 162, 59, 0.08); font-size: 13px; color: var(--omni-text)">
@@ -81,9 +81,10 @@
           </el-radio-group>
         </div>
       </div>
-      <div v-if="isAdmin" class="form-row"><label>共享默认 AI</label>
-        <div class="ctrl">
-          <el-switch v-model="ai.allowGuestUse" active-text="允许未填 Key 的登录玩家借用管理员接口推演（绝不泄漏 Key）" />
+      <div v-if="isAdmin" class="form-row"><label>共享 AI 授权</label>
+        <div class="ctrl" style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+          <span style="font-size: 13px; color: var(--omni-text-2)">可在「后台管理」中按用户单独指定是否允许使用你的站点 AI</span>
+          <el-button size="small" type="primary" plain @click="$router.push('/admin')">👑 前往后台指定用户</el-button>
         </div>
       </div>
       <div style="text-align: right; margin-top: 8px">

@@ -49,6 +49,16 @@
       <div class="form-row"><label>剧本描述</label><div class="ctrl"><el-input v-model="form.description" type="textarea" :rows="3" /></div></div>
       <div class="form-row"><label>* 分类</label><div class="ctrl"><el-select v-model="form.category" style="width: 100%"><el-option v-for="c in CATEGORIES" :key="c" :label="'分类 - ' + c" :value="c" /></el-select></div></div>
       <div class="form-row"><label>标签</label><div class="ctrl"><el-input v-model="form.tags" placeholder="多个标签用空格或逗号分隔" /></div></div>
+      <div class="form-row"><label>本地封面（可选）</label>
+        <div class="ctrl" style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+          <img v-if="coverPreview" :src="coverPreview" style="width: 48px; height: 64px; object-fit: cover; border-radius: 6px; border: 1px solid var(--omni-border)" alt="" />
+          <el-upload :show-file-list="false" :before-upload="pickCover" accept=".png,.jpg,.jpeg,.webp,.gif">
+            <el-button size="small" plain>📷 选择图片</el-button>
+          </el-upload>
+          <el-button v-if="form.coverFile" size="small" link type="danger" @click="clearPickedCover">清除</el-button>
+          <span style="font-size: 12px; color: var(--omni-text-2)">不选则自动生成渐变封面</span>
+        </div>
+      </div>
       <div class="form-row"><label>可见性</label><div class="ctrl">
         <el-switch v-model="form.isPublic" active-text="公开（他人可玩，不可看源码/导出）" inactive-text="仅自己可见" />
       </div></div>
@@ -76,7 +86,25 @@ import { authState, openAuthModal, refreshAuth } from '../state';
 const router = useRouter();
 const scripts = ref([]);
 const newDialog = ref(false);
-const form = reactive({ name: '', description: '', category: '脑洞', tags: '', mode: 'basic', isPublic: true });
+const form = reactive({ name: '', description: '', category: '脑洞', tags: '', mode: 'basic', isPublic: true, coverFile: null });
+const coverPreview = ref('');
+
+function pickCover(file) {
+  if (file.size > 5 * 1024 * 1024) {
+    ElMessage.warning('图片大小不能超过 5MB');
+    return false;
+  }
+  clearPickedCover();
+  form.coverFile = file;
+  coverPreview.value = URL.createObjectURL(file);
+  return false;
+}
+
+function clearPickedCover() {
+  if (coverPreview.value) URL.revokeObjectURL(coverPreview.value);
+  coverPreview.value = '';
+  form.coverFile = null;
+}
 
 async function refresh() {
   if (!authState.user) {
@@ -96,6 +124,14 @@ async function create() {
     mode: form.mode,
     isPublic: form.isPublic,
   });
+  if (form.coverFile) {
+    try {
+      await api.uploadCover(s.id, form.coverFile);
+    } catch (e) {
+      ElMessage.warning('剧本已创建，但封面上传失败：' + e.message);
+    }
+    clearPickedCover();
+  }
   newDialog.value = false;
   ElMessage.success('已创建，正在打开编辑器');
   router.push('/studio/edit/' + s.id);

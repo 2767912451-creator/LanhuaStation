@@ -47,6 +47,20 @@ export const api = {
     return data;
   },
   exportXlsx: (id) => `/api/scripts/${id}/export-xlsx`,
+  uploadCover: async (id, file) => {
+    const buf = await file.arrayBuffer();
+    const resp = await fetch(`/api/scripts/${id}/cover`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': file.type || 'application/octet-stream' },
+      body: buf,
+    });
+    let data = null;
+    try { data = await resp.json(); } catch (e) {}
+    if (!resp.ok) throw new Error((data && data.error) || `封面上传失败（HTTP ${resp.status}）`);
+    return data;
+  },
+  resetCover: (id) => req(`/api/scripts/${id}/cover/reset`, { method: 'POST', body: '{}' }),
 
   // 世界线
   newWorldline: (id, opts) => req(`/api/scripts/${id}/worldlines`, { method: 'POST', body: JSON.stringify(opts || {}) }),
@@ -65,6 +79,8 @@ export const api = {
 
   // 管理员后台
   getAdminOverview: () => req('/api/admin/overview'),
+  setUserSharedAI: (userId, allowSharedAI) =>
+    req(`/api/admin/users/${userId}/shared-ai`, { method: 'PATCH', body: JSON.stringify({ allowSharedAI }) }),
 };
 
 // 回合推演走 SSE 流

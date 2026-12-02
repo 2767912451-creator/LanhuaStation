@@ -81,9 +81,21 @@ function createUser({ username, displayName, passwordHash, role }) {
     displayName: String(displayName || username).trim(),
     passwordHash,
     role: role || (users.length === 0 ? 'admin' : 'user'),
+    allowSharedAI: false,
     createdAt: Date.now(),
   };
   users.push(user);
+  saveUsers(users);
+  return user;
+}
+
+function setUserSharedAI(userId, allow) {
+  const uid = safeId(userId);
+  if (!uid) return null;
+  const users = loadUsers();
+  const user = users.find((u) => u.id === uid);
+  if (!user) return null;
+  user.allowSharedAI = !!allow;
   saveUsers(users);
   return user;
 }
@@ -153,9 +165,16 @@ function saveScript(script) {
   return summary(script);
 }
 
+function removeCoverFile(coverUrl) {
+  const m = String(coverUrl || '').match(/^\/uploads\/(cover-[\w-]+\.(?:svg|png|jpg|jpeg|webp|gif))$/i);
+  if (m) fs.rmSync(path.join(DIRS.uploads, m[1]), { force: true });
+}
+
 function deleteScript(scriptId) {
   const sid = safeId(scriptId);
   if (!sid) return;
+  const existing = getScript(sid);
+  if (existing && existing.cover) removeCoverFile(existing.cover);
   const f = scriptFile(sid);
   if (f) fs.rmSync(f, { force: true });
   // 清理旧版路径及所有用户的该剧本存档
@@ -327,7 +346,7 @@ function getSettings(user) {
   return merged;
 }
 
-// 实际执行推演时解析生效的 AI 配置：若普通用户未填自有 Key 且管理员开启了共享默认 AI，则借用站点默认 AI
+// 实际执行推演时解析生效的 AI 配置：若普通用户未填自有 Key 且管理员单独为其开放了共享 AI 权限，则借用站点默认 AI
 function getEffectiveAISettings(user) {
   const userSet = getSettings(user);
   if (!user || user.role === 'admin') return userSet;
@@ -335,7 +354,7 @@ function getEffectiveAISettings(user) {
     return userSet;
   }
   const site = getSiteSettings();
-  if (site.ai && site.ai.allowGuestUse && site.ai.apiKey && site.ai.baseURL) {
+  if (user.allowSharedAI && site.ai && site.ai.apiKey && site.ai.baseURL) {
     return { ...userSet, ai: { ...site.ai, historyTurns: userSet.ai.historyTurns ?? site.ai.historyTurns, entityMode: userSet.ai.entityMode || site.ai.entityMode } };
   }
   return userSet;
@@ -431,6 +450,7 @@ function getAdminOverview() {
       username: u.username,
       displayName: u.displayName || u.username,
       role: u.role || 'user',
+      allowSharedAI: !!u.allowSharedAI,
       createdAt: u.createdAt,
       lastActiveAt,
       createdScriptCount: createdScripts.length,
@@ -506,6 +526,8 @@ module.exports = {
   getUserById,
   getUserByUsername,
   createUser,
+  setUserSharedAI,
+  removeCoverFile,
   listScripts,
   getScript,
   saveScript,
