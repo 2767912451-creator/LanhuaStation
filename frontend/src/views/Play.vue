@@ -318,7 +318,6 @@ const gameSettingsDialog = ref(false);
 const savesDialog = ref(false);
 const saves = ref([]);
 const newWl = ref({ diceEnabled: true, firstTurnSource: 'preset' });
-const aiMode = ref('mock');
 const display = reactive({ theme: 'dark', fontSize: 17, fontFamily: 'system', lineHeight: 'normal', showBackground: true });
 let displayReady = false;
 let saveDisplayTimer = null;
@@ -394,20 +393,14 @@ const allScriptEntities = computed(() => {
   return dyn.length ? base.concat(dyn) : base;
 });
 
-const playerGroupSet = computed(() => {
-  const set = new Set();
-  for (const e of allScriptEntities.value) {
-    if (e.isPlayer) set.add(e.group);
-  }
-  return set;
-});
-
-// 右侧标签动态生成
+// 右侧标签动态生成：只要组内存在非玩家主控的可见实体，就必须显示该实体组标签（修复同组混有玩家与NPC时整组被隐藏的 bug）
 const rightTabs = computed(() => {
   const tabs = [{ key: 'player', label: '玩家' }];
   const seen = new Set();
   for (const e of allScriptEntities.value) {
-    if (e.hidden || seen.has(e.group) || playerGroupSet.value.has(e.group)) continue;
+    if (e.hidden) continue;
+    if (e.group === '玩家' || e.group === '玩家主控面板' || e.isPlayer) continue;
+    if (seen.has(e.group)) continue;
     seen.add(e.group);
     tabs.push({ key: e.group, label: e.group });
   }
@@ -440,6 +433,7 @@ const entitiesByGroup = computed(() => {
   const entityValues = save.value.state.entityValues || {};
   for (const e of allScriptEntities.value) {
     if (e.hidden) continue;
+    if (e.group === '玩家' || e.group === '玩家主控面板' || e.isPlayer) continue;
     let entMap = groups.get(e.group);
     if (!entMap) {
       entMap = new Map();
@@ -696,7 +690,6 @@ async function loadAll() {
   pageIndex.value = Math.max(0, totalPages.value - 1);
   displayReady = false;
   Object.assign(display, settingsData.display || {});
-  aiMode.value = settingsData.ai?.mode === 'api' || settingsData.siteAiAvailable ? 'api' : 'mock';
   applyTheme(display.theme);
   applyDisplayVars(display);
   displayReady = true;
@@ -738,10 +731,24 @@ function runTurnStream(turnAction, { isSystem = false } = {}) {
       scrollBottom();
       warnIfUnparsed(parsed);
     },
-    onError: (m) => {
+    onError: async (m, code) => {
       streaming.value = false;
       resetStreamState();
-      ElMessage.error(m);
+      if (code === 'NO_API_CONFIG' || String(m).includes('尚未配置 AI')) {
+        try {
+          await ElMessageBox.confirm(m, '需要先配置 AI 接口', {
+            confirmButtonText: '去设置配置 API',
+            cancelButtonText: '查看新手教程',
+            distinguishCancelAndClose: true,
+            type: 'warning',
+          });
+          router.push('/settings');
+        } catch (act) {
+          if (act === 'cancel') router.push('/guide');
+        }
+      } else {
+        ElMessage.error(m);
+      }
     },
   });
 }
@@ -752,8 +759,8 @@ async function generateFirstTurn() {
 }
 
 function warnIfUnparsed(parsed) {
-  if (aiMode.value === 'api' && !parsed) {
-    ElMessage.warning('本回合 AI 未返回状态更新 JSON 块，右侧面板未同步（可在设置里把模型换成更听话的，或重推一次）');
+  if (!parsed) {
+    ElMessage.warning('本回合 AI 未返回状态更新 JSON 块，右侧面板未同步（可在设置里调整模型或重推一次）');
   }
 }
 

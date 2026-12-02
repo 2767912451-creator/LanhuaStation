@@ -398,24 +398,25 @@ body {
 .right-tabs {
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 10px 12px 0;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: thin;
+  gap: 4px;
+  padding: 10px 12px 8px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--omni-border);
 }
 .right-tab {
-  padding: 6px 10px;
-  font-size: 13.5px;
+  padding: 5px 9px;
+  font-size: 13px;
   color: var(--omni-text-2);
   cursor: pointer;
-  border-radius: 8px;
+  border-radius: 7px;
   user-select: none;
   white-space: nowrap;
   flex-shrink: 0;
+  background: transparent;
+  transition: background 0.15s, color 0.15s;
 }
-.right-tab:hover { color: var(--omni-text); }
-.right-tab.active { color: var(--omni-accent); font-weight: 600; }
+.right-tab:hover { color: var(--omni-text); background: var(--omni-code-bg); }
+.right-tab.active { color: var(--omni-accent); background: rgba(232, 162, 59, 0.14); font-weight: 600; }
 
 .state-list { padding: 10px 14px 16px; overflow-y: auto; flex: 1; }
 .state-item {
@@ -432,11 +433,9 @@ body {
 /* 实体名标签行（第二行） */
 .entity-tabs {
   display: flex;
-  gap: 2px;
+  gap: 4px;
   padding: 2px 0 8px;
-  overflow-x: auto;
-  flex-wrap: nowrap;
-  scrollbar-width: thin;
+  flex-wrap: wrap;
   border-bottom: 1px solid var(--omni-border);
   margin-bottom: 4px;
 }
@@ -859,3 +858,28 @@ body {
   .studio-actions { width: 100%; justify-content: flex-end; }
   .mobile-dialog { width: 94vw !important; max-width: 94vw !important; }
 }
+
+/* ---------- 管理员后台、新手教程、设置提示 ---------- */
+.admin-nav { color: var(--omni-accent) !important; }
+.omni-mode-badge.warn { border-color: rgba(232, 162, 59, 0.55); background: rgba(232, 162, 59, 0.1); }
+.setting-hint { color: var(--omni-text-2); font-size: 12px; margin-top: 4px; line-height: 1.5; }
+.setting-hint code { background: var(--omni-code-bg); padding: 1px 5px; border-radius: 4px; font-size: 11.5px; }
+
+.guide-card { padding: 20px 24px; margin-bottom: 16px; line-height: 1.75; font-size: 14.5px; }
+.guide-card h2 { margin: 0 0 12px; font-size: 18px; color: var(--omni-accent); }
+.guide-card code { background: var(--omni-code-bg); padding: 2px 6px; border-radius: 5px; font-size: 12.5px; }
+.guide-list { margin: 8px 0 0; padding-left: 1.35em; color: var(--omni-text-2); }
+.guide-list li { margin: 6px 0; }
+.guide-list b { color: var(--omni-text); }
+.guide-table-wrap { overflow-x: auto; margin-top: 10px; }
+.guide-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.guide-table th, .guide-table td { border: 1px solid var(--omni-border); padding: 8px 10px; text-align: left; }
+.guide-table th { background: var(--omni-surface-2); }
+
+.admin-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; flex-wrap: wrap; }
+.admin-stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-bottom: 18px; }
+.admin-stat-card { padding: 16px 18px; }
+.admin-stat-card .lbl { font-size: 13px; color: var(--omni-text-2); }
+.admin-stat-card .num { font-size: 28px; font-weight: 700; color: var(--omni-accent); margin: 6px 0 2px; }
+.admin-stat-card .sub { font-size: 12px; color: var(--omni-text-2); }
+.admin-expand-box { padding: 10px 16px; background: var(--omni-bg-2); border-radius: 8px; }

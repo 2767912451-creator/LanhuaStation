@@ -125,6 +125,12 @@ function requireAuth(req, res, next) {
   next();
 }
 
+function requireAdmin(req, res, next) {
+  if (!req.user) return res.status(401).json({ error: '请先登录后再操作' });
+  if (req.user.role !== 'admin') return res.status(403).json({ error: '仅站点管理员可访问后台管理' });
+  next();
+}
+
 function isScriptOwner(user, script) {
   if (!user || !script) return false;
   if (script.ownerId) return script.ownerId === user.id;
@@ -140,5 +146,6 @@ module.exports = {
   publicUser,
   attachUser,
   requireAuth,
+  requireAdmin,
   isScriptOwner,
 };

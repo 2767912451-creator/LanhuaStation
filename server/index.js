@@ -342,6 +342,12 @@ app.post('/api/scripts/:id/turn', auth.requireAuth, express.json({ limit: '2mb' 
   const isSystem = Boolean(req.body.isSystem || (save.turns.length === 0 && action.startsWith('（系统指令）')));
 
   const settings = store.getEffectiveAISettings(req.user);
+  if (!settings.ai || !settings.ai.apiKey || !settings.ai.baseURL) {
+    return res.status(400).json({
+      error: '尚未配置 AI 接口与 API Key，请前往右上角「设置」填写你自己的 API 后再开始推演。',
+      code: 'NO_API_CONFIG',
+    });
+  }
   const opts = {
     diceEnabled: save.options.diceEnabled,
     fixedOpenEnabled: save.options.firstTurnSource === 'preset',
@@ -374,7 +380,6 @@ app.post('/api/scripts/:id/turn', auth.requireAuth, express.json({ limit: '2mb' 
     { role: 'user', content: action + reminder },
   ];
 
-  const mockText = mockTurnText(script, save.state, action, dice);
   let full = '';
   try {
     full = await streamChat({
@@ -382,7 +387,6 @@ app.post('/api/scripts/:id/turn', auth.requireAuth, express.json({ limit: '2mb' 
       messages,
       onDelta: (piece) => send({ type: 'delta', text: piece }),
       signal: ac.signal,
-      mockText,
     });
   } catch (e) {
     if (ac.signal.aborted) return;
@@ -436,47 +440,6 @@ app.post('/api/scripts/:id/turn', auth.requireAuth, express.json({ limit: '2mb' 
   });
   res.end();
 });
-
-function mockTurnText(script, state, action, dice) {
-  const diceLine = dice.length
-    ? '\n\n---\n【本回合系统掷骰】\n' + dice.map((d) => `${d.name}：${d.detail} = ${d.total} → ${d.hit}`).join('\n')
-    : '';
-  const playerRows = allEntities(script, state).filter((e) => e.isPlayer || e.group === '玩家' || e.group === '玩家主控面板');
-  const target = playerRows.find((e) => /位置|状态|目标/.test(e.attrName)) || playerRows[0];
-  const entityUpdates = target
-    ? [
-        {
-          group: target.group,
-          name: target.name,
-          attrGroup: target.attrGroup,
-          attrName: target.attrName,
-          value: '（mock）验证状态实时同步：' + action.slice(0, 30) + '……',
-        },
-      ]
-    : [];
-  const firstLedger = script.states[0] ? { [script.states[0].title]: '回合 ' + (state?.turn || 1) + '：玩家行动——' + action.slice(0, 40) + '……（mock 记录）' } : {};
-  return (
-    `（MOCK 模拟推演｜请在右上角「设置」切换到 API 模式并填入你的接口）\n\n` +
-    `你的行动「${action.slice(0, 50)}${action.length > 50 ? '……' : ''}」让周遭的空气似乎凝滞了一瞬。` +
-    `随后，世界重新开始运转：远处传来街道的嘈杂声，命运的齿轮在无人注意的角落轻轻咬合。` +
-    `这一切只是一个占位的模拟输出，用来验证本地推演流程是否畅通。注意右侧面板：mock 已演示了一次实体属性与账本的实时更新。` +
-    diceLine +
-    '\n\n```json\n' +
-    JSON.stringify(
-      {
-        ledgers: firstLedger,
-        entityUpdates,
-        plotPoints: [],
-        lexiconUnlock: [],
-        worldline: {},
-        options: ['仔细观察四周', '主动与身边的人搭话', '返回据点整理线索', '什么都不做，静待时机'],
-      },
-      null,
-      2
-    ) +
-    '\n```'
-  );
-}
 
 // 重新推演
 app.post('/api/scripts/:id/regenerate', auth.requireAuth, (req, res) => {
@@ -566,10 +529,12 @@ app.delete('/api/scripts/:id/saves/:file', auth.requireAuth, (req, res) => {
 app.get('/api/settings', (req, res) => {
   const s = store.getSettings(req.user);
   const site = store.getSiteSettings();
-  const siteAiAvailable = Boolean(site.ai && site.ai.allowGuestUse && site.ai.mode === 'api' && site.ai.apiKey && site.ai.baseURL);
+  const hasApiConfigured = Boolean(s.ai && s.ai.apiKey && s.ai.baseURL);
+  const siteAiAvailable = Boolean(site.ai && site.ai.allowGuestUse && site.ai.apiKey && site.ai.baseURL);
   res.json({
     ...s,
-    ai: { ...s.ai, apiKey: s.ai.apiKey ? '***' : '' },
+    ai: { ...s.ai, mode: 'api', apiKey: s.ai.apiKey ? '***' : '' },
+    hasApiConfigured,
     siteAiAvailable,
     isAdmin: Boolean(req.user && req.user.role === 'admin'),
   });
@@ -577,16 +542,26 @@ app.get('/api/settings', (req, res) => {
 
 app.post('/api/settings', auth.requireAuth, (req, res) => {
   const patch = req.body || {};
-  if (patch.ai && patch.ai.apiKey === '***') delete patch.ai.apiKey;
+  if (patch.ai) {
+    patch.ai.mode = 'api';
+    if (patch.ai.apiKey === '***') delete patch.ai.apiKey;
+  }
   const merged = store.saveSettings(patch, req.user);
   const site = store.getSiteSettings();
-  const siteAiAvailable = Boolean(site.ai && site.ai.allowGuestUse && site.ai.mode === 'api' && site.ai.apiKey && site.ai.baseURL);
+  const hasApiConfigured = Boolean(merged.ai && merged.ai.apiKey && merged.ai.baseURL);
+  const siteAiAvailable = Boolean(site.ai && site.ai.allowGuestUse && site.ai.apiKey && site.ai.baseURL);
   res.json({
     ...merged,
-    ai: { ...merged.ai, apiKey: merged.ai.apiKey ? '***' : '' },
+    ai: { ...merged.ai, mode: 'api', apiKey: merged.ai.apiKey ? '***' : '' },
+    hasApiConfigured,
     siteAiAvailable,
     isAdmin: req.user.role === 'admin',
   });
+});
+
+// ---------- 管理员后台（严格仅 admin 可访问，绝不包含用户 API Key 等信息） ----------
+app.get('/api/admin/overview', auth.requireAuth, auth.requireAdmin, (req, res) => {
+  res.json(store.getAdminOverview());
 });
 
 // AI 连接测试

@@ -1,74 +1,101 @@
 <template>
-  <div style="max-width: 760px; margin: 0 auto; padding: 24px 16px 80px" v-if="loaded">
-    <h2 style="margin: 0 0 20px">设置</h2>
+  <div style="max-width: 780px; margin: 0 auto; padding: 24px 16px 80px" v-if="loaded">
+    <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 18px; flex-wrap: wrap">
+      <h2 style="margin: 0">设置</h2>
+      <div style="flex: 1"></div>
+      <el-button size="small" round @click="$router.push('/guide')">📖 查看新手教程</el-button>
+    </div>
 
     <div v-if="!authState.user" class="omni-card" style="padding: 18px 20px; margin-bottom: 18px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
       <div style="flex: 1; font-size: 13.5px; color: var(--omni-text-2)">
-        当前未登录，设置仅作临时预览。登录后可保存你自己的 AI 接口与界面偏好。
+        当前未登录。请先登录/注册账号，再配置你自己的 AI 接口与显示偏好。
       </div>
       <el-button type="primary" size="small" round @click="openAuthModal()">登录 / 注册</el-button>
     </div>
 
-    <div v-else-if="siteAiAvailable && ai.mode !== 'api'" class="omni-card" style="padding: 14px 18px; margin-bottom: 18px; border-color: rgba(232, 162, 59, 0.45); font-size: 13px; color: var(--omni-text-2)">
-      ✨ 站点管理员已开启<b>共享默认 AI</b>：你无需填写 Key 即可直接游玩；若你想使用自己的接口，切换下方到「API」并填入即可。
+    <div v-else-if="hasApiConfigured" class="omni-card" style="padding: 12px 18px; margin-bottom: 18px; border-color: rgba(103, 194, 58, 0.45); font-size: 13px; color: #67c23a">
+      ✓ 已配置个人 AI 接口，可直接游玩所有公开剧本或自己创作的剧本。
+    </div>
+
+    <div v-else-if="siteAiAvailable" class="omni-card" style="padding: 14px 18px; margin-bottom: 18px; border-color: rgba(232, 162, 59, 0.45); font-size: 13px; color: var(--omni-text-2)">
+      ✨ 站点管理员已开启<b>共享默认 AI</b>，你无需填写 Key 即可直接游玩；如果想用自己的模型或独立额度，请在下方填入并保存。
+    </div>
+
+    <div v-else class="omni-card" style="padding: 14px 18px; margin-bottom: 18px; border-color: rgba(232, 162, 59, 0.55); background: rgba(232, 162, 59, 0.08); font-size: 13px; color: var(--omni-text)">
+      ⚠ 你还没有配置 API 接口，目前无法进行 AI 推演。请参考下方说明填入<b>接口地址、API Key 和模型名</b>后保存。
     </div>
 
     <div class="omni-card" style="padding: 20px 24px; margin-bottom: 18px">
-      <h3 style="margin: 0 0 14px">AI 推演</h3>
-      <div class="form-row"><label>推演模式</label>
+      <h3 style="margin: 0 0 14px">AI 接口配置（OpenAI 兼容协议）</h3>
+      <div class="form-row"><label>接口地址 baseURL</label>
         <div class="ctrl">
-          <el-radio-group v-model="ai.mode">
-            <el-radio-button value="mock">{{ siteAiAvailable ? '默认（共享AI / MOCK）' : 'MOCK（不调用 AI）' }}</el-radio-button>
-            <el-radio-button value="api">API（调用你自己的 AI）</el-radio-button>
+          <el-input v-model="ai.baseURL" placeholder="https://generativelanguage.googleapis.com/v1beta/openai" />
+          <div class="setting-hint">
+            DeepSeek 填 <code>https://api.deepseek.com</code>；Gemini 填 <code>https://generativelanguage.googleapis.com/v1beta/openai</code>；Kimi 填 <code>https://api.moonshot.cn/v1</code>；中转站一般填到 <code>/v1</code>
+          </div>
+        </div>
+      </div>
+      <div class="form-row"><label>API Key</label>
+        <div class="ctrl">
+          <el-input v-model="ai.apiKey" type="password" show-password placeholder="sk-… 或平台提供的 API 密钥（仅自己可见，加密隔离存储）" />
+        </div>
+      </div>
+      <div class="form-row"><label>模型名</label>
+        <div class="ctrl">
+          <el-input v-model="ai.model" placeholder="deepseek-chat / gemini-2.5-flash / …" />
+          <div class="setting-hint">填写对应平台或中转站提供的准确模型 ID</div>
+        </div>
+      </div>
+      <div class="form-row"><label>温度</label>
+        <div class="ctrl">
+          <el-slider v-model="ai.temperature" :min="0" :max="2" :step="0.1" show-input />
+          <div class="setting-hint">默认 0.9（更有文采）；若状态 JSON 更新不稳定，可调低到 0.6~0.75</div>
+        </div>
+      </div>
+      <div class="form-row"><label>最大输出 tokens</label>
+        <div class="ctrl">
+          <el-input-number v-model="ai.maxTokens" :min="512" :max="65536" :step="1024" />
+          <div class="setting-hint">思考型模型的推理过程也占此额度，建议设为 16384~32768</div>
+        </div>
+      </div>
+      <div class="form-row"><label>流式输出</label>
+        <div class="ctrl">
+          <el-radio-group v-model="ai.stream">
+            <el-radio-button :value="true">开启（打字机效果）</el-radio-button>
+            <el-radio-button :value="false">关闭（整段返回）</el-radio-button>
+          </el-radio-group>
+          <div class="setting-hint">若使用的中转站经常流式中断或返回空白，请切换为「关闭」</div>
+        </div>
+      </div>
+      <div class="form-row"><label>携带历史回合数</label>
+        <div class="ctrl">
+          <el-input-number v-model="ai.historyTurns" :min="0" :max="1000" :step="10" />
+          <div class="setting-hint">0 = 携带全部历史（长上下文推荐）；若想省流量/提速可设 15~30（实体和账本每回合都会全量注入，不会忘）</div>
+        </div>
+      </div>
+      <div class="form-row"><label>实体上下文</label>
+        <div class="ctrl">
+          <el-radio-group v-model="ai.entityMode">
+            <el-radio-button value="lite">精简（长字段截断，省 Token）</el-radio-button>
+            <el-radio-button value="full">全量（完整注入，推荐长上下文模型）</el-radio-button>
           </el-radio-group>
         </div>
       </div>
-      <template v-if="ai.mode === 'api'">
-        <div class="form-row"><label>接口地址 baseURL</label>
-          <div class="ctrl">
-            <el-input v-model="ai.baseURL" placeholder="https://generativelanguage.googleapis.com/v1beta/openai" />
-            <div style="color: var(--omni-text-2); font-size: 12px; margin-top: 4px">
-              Gemini 填 <code>https://generativelanguage.googleapis.com/v1beta/openai</code>；DeepSeek 填 <code>https://api.deepseek.com</code>；其他 OpenAI 兼容接口同理
-            </div>
-          </div>
+      <div v-if="isAdmin" class="form-row"><label>共享默认 AI</label>
+        <div class="ctrl">
+          <el-switch v-model="ai.allowGuestUse" active-text="允许未填 Key 的登录玩家借用管理员接口推演（绝不泄漏 Key）" />
         </div>
-        <div class="form-row"><label>API Key</label><div class="ctrl"><el-input v-model="ai.apiKey" type="password" show-password placeholder="sk-… 或 AI Studio 的 key" /></div></div>
-        <div class="form-row"><label>模型</label><div class="ctrl"><el-input v-model="ai.model" placeholder="gemini-2.5-flash / deepseek-chat / …" /></div></div>
-        <div class="form-row"><label>温度</label><div class="ctrl"><el-slider v-model="ai.temperature" :min="0" :max="2" :step="0.1" show-input /></div></div>
-        <div class="form-row"><label>最大输出 tokens</label><div class="ctrl"><el-input-number v-model="ai.maxTokens" :min="512" :max="65536" :step="1024" /> <span style="color: var(--omni-text-2); font-size: 12.5px">思考型模型的思考过程也占用此额度，建议 ≥16384</span></div></div>
-        <div class="form-row"><label>流式输出</label>
-          <div class="ctrl">
-            <el-radio-group v-model="ai.stream">
-              <el-radio-button :value="true">开启（打字机效果）</el-radio-button>
-              <el-radio-button :value="false">关闭（整段返回）</el-radio-button>
-            </el-radio-group>
-          </div>
-        </div>
-        <div class="form-row"><label>携带历史回合数</label><div class="ctrl"><el-input-number v-model="ai.historyTurns" :min="0" :max="1000" :step="10" /> <span style="color: var(--omni-text-2); font-size: 12.5px">0 = 携带全部历史（推荐）</span></div></div>
-        <div class="form-row"><label>实体上下文</label>
-          <div class="ctrl">
-            <el-radio-group v-model="ai.entityMode">
-              <el-radio-button value="lite">精简（长文本截断，推荐）</el-radio-button>
-              <el-radio-button value="full">全量（完整注入，适合长上下文模型）</el-radio-button>
-            </el-radio-group>
-          </div>
-        </div>
-        <div v-if="isAdmin" class="form-row"><label>共享默认 AI</label>
-          <div class="ctrl">
-            <el-switch v-model="ai.allowGuestUse" active-text="允许未配置 Key 的登录玩家使用本接口推演（绝不泄漏 Key）" />
-          </div>
-        </div>
-        <div style="text-align: right; margin-top: 8px">
-          <el-button :loading="testing" @click="test" :disabled="!authState.user">测试连通</el-button>
-        </div>
-        <div v-if="testResult" :style="{ color: testResult.ok ? '#67c23a' : 'var(--omni-danger)', fontSize: '13px', marginTop: '8px' }">
-          {{ testResult.ok ? '✓ 连通成功：' + testResult.reply : '✗ ' + testResult.error }}
-        </div>
-      </template>
+      </div>
+      <div style="text-align: right; margin-top: 8px">
+        <el-button :loading="testing" @click="test" :disabled="!authState.user">测试连通</el-button>
+      </div>
+      <div v-if="testResult" :style="{ color: testResult.ok ? '#67c23a' : 'var(--omni-danger)', fontSize: '13px', marginTop: '8px' }">
+        {{ testResult.ok ? '✓ 连通成功：' + testResult.reply : '✗ ' + testResult.error }}
+      </div>
     </div>
 
     <div class="omni-card" style="padding: 20px 24px; margin-bottom: 18px">
-      <h3 style="margin: 0 0 14px">显示</h3>
+      <h3 style="margin: 0 0 14px">阅读显示</h3>
       <div class="form-row"><label>主题</label>
         <div class="ctrl"><el-radio-group v-model="display.theme"><el-radio-button value="dark">夜间</el-radio-button><el-radio-button value="light">白天</el-radio-button></el-radio-group></div>
       </div>
@@ -94,9 +121,10 @@ const loaded = ref(false);
 const saving = ref(false);
 const testing = ref(false);
 const testResult = ref(null);
+const hasApiConfigured = ref(false);
 const siteAiAvailable = ref(false);
 const isAdmin = ref(false);
-const ai = reactive({ mode: 'mock', baseURL: '', apiKey: '', model: '', temperature: 0.9, maxTokens: 32768, stream: true, historyTurns: 0, entityMode: 'full', allowGuestUse: false });
+const ai = reactive({ mode: 'api', baseURL: '', apiKey: '', model: '', temperature: 0.9, maxTokens: 32768, stream: true, historyTurns: 0, entityMode: 'full', allowGuestUse: false });
 const display = reactive({ theme: 'dark', fontSize: 17, fontFamily: 'system', lineHeight: 'normal', showBackground: true });
 
 async function load() {
@@ -104,8 +132,9 @@ async function load() {
   const s = await loadAppSettings(true);
   Object.assign(ai, s.ai || {});
   Object.assign(display, s.display || {});
-  siteAiAvailable.value = s.siteAiAvailable;
-  isAdmin.value = s.isAdmin;
+  hasApiConfigured.value = !!s.hasApiConfigured;
+  siteAiAvailable.value = !!s.siteAiAvailable;
+  isAdmin.value = !!s.isAdmin;
   loaded.value = true;
 }
 
@@ -131,11 +160,14 @@ async function save() {
   }
   saving.value = true;
   try {
-    const saved = await api.saveSettings({ ai: { ...ai }, display: { ...display } });
+    const saved = await api.saveSettings({ ai: { ...ai, mode: 'api' }, display: { ...display } });
     Object.assign(appSettings.ai, saved.ai || {});
     Object.assign(appSettings.display, saved.display || {});
+    appSettings.hasApiConfigured = !!saved.hasApiConfigured;
     appSettings.siteAiAvailable = !!saved.siteAiAvailable;
     appSettings.loaded = true;
+    hasApiConfigured.value = !!saved.hasApiConfigured;
+    siteAiAvailable.value = !!saved.siteAiAvailable;
     applyTheme(display.theme);
     applyDisplayVars(display);
     ElMessage.success('已保存');

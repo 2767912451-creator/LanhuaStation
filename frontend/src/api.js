@@ -62,6 +62,9 @@ export const api = {
   getSettings: () => req('/api/settings'),
   saveSettings: (data) => req('/api/settings', { method: 'POST', body: JSON.stringify(data) }),
   testAI: (data) => req('/api/settings/test-ai', { method: 'POST', body: JSON.stringify(data || {}) }),
+
+  // 管理员后台
+  getAdminOverview: () => req('/api/admin/overview'),
 };
 
 // 回合推演走 SSE 流
@@ -78,11 +81,13 @@ export function streamTurn(scriptId, action, handlers) {
   }).then(async (resp) => {
     if (!resp.ok || !resp.body) {
       let msg = '推演请求失败';
+      let code = '';
       try {
         const j = await resp.json();
         msg = j.error || msg;
+        code = j.code || '';
       } catch (e) {}
-      handlers.onError?.(msg);
+      handlers.onError?.(msg, code);
       return;
     }
     const reader = resp.body.getReader();

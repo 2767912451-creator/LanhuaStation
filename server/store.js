@@ -269,7 +269,7 @@ function userSettingsFile(userId) {
 function defaultSettings() {
   return {
     ai: {
-      mode: 'mock', // mock | api
+      mode: 'api',
       baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
       apiKey: '',
       model: 'gemini-2.5-flash',
@@ -322,7 +322,7 @@ function getSettings(user) {
         ai: { ...d.ai, ...(raw.ai || {}), allowGuestUse: false },
         display: { ...d.display, ...(raw.display || {}) },
       }
-    : { ...d, ai: { ...d.ai, mode: 'mock', apiKey: '', allowGuestUse: false } };
+    : { ...d, ai: { ...d.ai, mode: 'api', apiKey: '', allowGuestUse: false } };
   userSettingsCache.set(user.id, merged);
   return merged;
 }
@@ -331,14 +331,143 @@ function getSettings(user) {
 function getEffectiveAISettings(user) {
   const userSet = getSettings(user);
   if (!user || user.role === 'admin') return userSet;
-  if (userSet.ai && userSet.ai.mode === 'api' && userSet.ai.apiKey && userSet.ai.baseURL) {
+  if (userSet.ai && userSet.ai.apiKey && userSet.ai.baseURL) {
     return userSet;
   }
   const site = getSiteSettings();
-  if (site.ai && site.ai.allowGuestUse && site.ai.mode === 'api' && site.ai.apiKey && site.ai.baseURL) {
+  if (site.ai && site.ai.allowGuestUse && site.ai.apiKey && site.ai.baseURL) {
     return { ...userSet, ai: { ...site.ai, historyTurns: userSet.ai.historyTurns ?? site.ai.historyTurns, entityMode: userSet.ai.entityMode || site.ai.entityMode } };
   }
   return userSet;
+}
+
+// 管理员统计全站用户注册与游玩信息（严格不包含任何用户的 API Key / 接口配置）
+function getAdminOverview() {
+  const users = loadUsers();
+  const scripts = listScripts();
+  const scriptById = new Map(scripts.map((s) => [s.id, s]));
+
+  let totalActiveWorldlines = 0;
+  let totalSnapshots = 0;
+  let totalPlayedTurns = 0;
+
+  const userRows = users.map((u) => {
+    const createdScripts = scripts
+      .filter((s) => (s.ownerId ? s.ownerId === u.id : u.role === 'admin'))
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        isPublic: s.isPublic,
+        plays: s.plays,
+        createdAt: s.createdAt,
+      }));
+
+    // 确保管理员能统计到尚未迁移的遗留存档
+    if (u.role === 'admin') {
+      for (const s of scripts) savesDir(s.id, u);
+    }
+
+    const userSaveRoot = path.join(DIRS.saves, u.id);
+    const playedScripts = [];
+    let userTurns = 0;
+    let userSnapshots = 0;
+    let lastActiveAt = u.createdAt || 0;
+
+    if (fs.existsSync(userSaveRoot)) {
+      for (const entry of fs.readdirSync(userSaveRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const sid = entry.name;
+        const dir = path.join(userSaveRoot, sid);
+        const active = readJson(path.join(dir, 'active.json'), null);
+        const snapFiles = fs.readdirSync(dir).filter((f) => /^save-.*\.json$/.test(f));
+        let turnCount = 0;
+        let updatedAt = 0;
+        let worldlineId = '';
+        let worldlineName = '';
+        let diceEnabled = true;
+
+        if (active) {
+          totalActiveWorldlines++;
+          worldlineId = active.worldlineId || '';
+          worldlineName = active.state?.worldline?.name || '';
+          diceEnabled = active.options?.diceEnabled !== false;
+          updatedAt = active.updatedAt || active.createdAt || 0;
+          turnCount = (active.turns || []).filter(
+            (t) => t.role === 'user' && !t.isSystem && !String(t.content || '').startsWith('（系统指令）')
+          ).length;
+        }
+        for (const sf of snapFiles) {
+          const snap = readJson(path.join(dir, sf), null);
+          if (snap && (snap.updatedAt || snap.savedAt || 0) > updatedAt) {
+            updatedAt = snap.updatedAt || snap.savedAt || updatedAt;
+          }
+        }
+        if (updatedAt > lastActiveAt) lastActiveAt = updatedAt;
+        userTurns += turnCount;
+        userSnapshots += snapFiles.length;
+        totalPlayedTurns += turnCount;
+        totalSnapshots += snapFiles.length;
+
+        const meta = scriptById.get(sid);
+        if (active || snapFiles.length > 0) {
+          playedScripts.push({
+            scriptId: sid,
+            scriptName: meta ? meta.name : '（已删除剧本）',
+            worldlineId,
+            worldlineName,
+            turnCount,
+            snapshotCount: snapFiles.length,
+            diceEnabled,
+            updatedAt,
+          });
+        }
+      }
+    }
+
+    playedScripts.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+
+    return {
+      id: u.id,
+      username: u.username,
+      displayName: u.displayName || u.username,
+      role: u.role || 'user',
+      createdAt: u.createdAt,
+      lastActiveAt,
+      createdScriptCount: createdScripts.length,
+      playedScriptCount: playedScripts.length,
+      totalTurns: userTurns,
+      totalSnapshots: userSnapshots,
+      createdScripts,
+      playedScripts,
+    };
+  });
+
+  userRows.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+
+  return {
+    summary: {
+      userCount: users.length,
+      scriptCount: scripts.length,
+      publicScriptCount: scripts.filter((s) => s.isPublic !== false).length,
+      privateScriptCount: scripts.filter((s) => s.isPublic === false).length,
+      totalActiveWorldlines,
+      totalSnapshots,
+      totalPlayedTurns,
+    },
+    users: userRows,
+    scripts: scripts.map((s) => ({
+      id: s.id,
+      name: s.name,
+      author: s.author,
+      category: s.category,
+      isPublic: s.isPublic !== false,
+      plays: s.plays || 0,
+      entityCount: s.entityCount,
+      lexiconCount: s.lexiconCount,
+      plotPointCount: s.plotPointCount,
+      updatedAt: s.updatedAt,
+    })),
+  };
 }
 
 function saveSettings(patch, user) {
@@ -392,4 +521,5 @@ module.exports = {
   getSettings,
   getEffectiveAISettings,
   saveSettings,
+  getAdminOverview,
 };

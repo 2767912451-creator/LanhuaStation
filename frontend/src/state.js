@@ -12,10 +12,11 @@ export const authState = reactive({
 
 export const appSettings = reactive({
   loaded: false,
+  hasApiConfigured: false,
   siteAiAvailable: false,
   isAdmin: false,
   ai: {
-    mode: 'mock',
+    mode: 'api',
     baseURL: '',
     apiKey: '',
     model: '',
@@ -69,6 +70,7 @@ export async function loadAppSettings(force = false) {
   const s = await api.getSettings();
   Object.assign(appSettings.ai, s.ai || {});
   Object.assign(appSettings.display, s.display || {});
+  appSettings.hasApiConfigured = !!s.hasApiConfigured;
   appSettings.siteAiAvailable = !!s.siteAiAvailable;
   appSettings.isAdmin = !!s.isAdmin;
   appSettings.loaded = true;

@@ -90,10 +90,10 @@ async function chatStream(url, headers, body, onDelta, signal) {
 }
 
 // 流式生成。onDelta(textChunk) 回调增量；resolve 完整文本
-async function streamChat({ settings, messages, onDelta, signal, mockText }) {
+async function streamChat({ settings, messages, onDelta, signal }) {
   const ai = settings.ai || {};
-  if (ai.mode !== 'api' || !ai.apiKey || !ai.baseURL) {
-    return streamMock(mockText || '（未配置 AI 接口，请在右上角"设置"里填写。）', onDelta, signal);
+  if (!ai.apiKey || !ai.baseURL) {
+    throw new Error('尚未配置 AI 接口与 API Key，请前往右上角「设置」填写后重试。');
   }
 
   const base = ai.baseURL.replace(/\/+$/, '');
