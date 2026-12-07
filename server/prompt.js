@@ -12,6 +12,7 @@ function initState(script) {
     plotStatus: {}, // 一次性剧情点：标题 -> 状态
     lexiconUnlocked: script.lexicon.filter((l) => l.visible).map((l) => l.title),
     worldline: { name: '', divergence: '' },
+    turnRecaps: [], // 每回合 1 句核心事实纪要（状态驱动长期记忆，免去重发几十回合原文）
   };
   for (const s of script.states) state.ledgers[s.title] = '';
   for (const p of script.plotPoints) state.plotStatus[p.title] = '未触发';
@@ -140,55 +141,57 @@ function compactBackground(bgText, turn, mode) {
   const s = String(bgText || '').trim();
   if (!s) return '（无）';
   if (mode === 'full') return s;
-  const limit = mode === 'eco' ? (turn <= 1 ? 7000 : 3800) : (turn <= 1 ? 11000 : 6200);
+  const limit = mode === 'eco' ? (turn <= 1 ? 5500 : 2400) : (turn <= 1 ? 10000 : 5200);
   if (s.length <= limit) return s;
-  const head = Math.floor(limit * 0.65);
+  const head = Math.floor(limit * 0.62);
   const tail = limit - head;
-  return s.slice(0, head) + '\n……（中间部分设定首回合已载入，此处省略约 ' + (s.length - limit) + ' 字以节省额度）……\n' + s.slice(-tail);
+  return s.slice(0, head) + '\n……（中间部分设定已记入状态记忆，此处略约 ' + (s.length - limit) + ' 字）……\n' + s.slice(-tail);
 }
 
-// 压缩超出窗口的历史回合为精简前情摘要（0 额外 API 调用成本，防止长线游玩滚雪球扣费）
-function buildHistoryMessages(scriptName, turns, historyTurns, mode) {
+// 仅携带最近几轮完整对话；若历史存档尚无 turnRecaps，则自动生成极简兜底摘要
+function buildHistoryMessages(scriptName, turns, historyTurns, mode, stateRecaps = []) {
   const list = Array.isArray(turns) ? turns : [];
-  const keepPairs = Number(historyTurns ?? 6);
+  const keepPairs = Number(historyTurns ?? 2);
   let kept = list;
   const out = [];
+  const hasStateRecaps = Array.isArray(stateRecaps) && stateRecaps.length > 0;
 
   if (keepPairs > 0 && list.length > keepPairs * 2) {
     const dropped = list.slice(0, list.length - keepPairs * 2);
     kept = list.slice(-keepPairs * 2);
-    const digestLines = [];
-    let roundIdx = 1;
-    for (let i = 0; i < dropped.length; i++) {
-      const t = dropped[i];
-      if (t.role === 'user') {
-        const next = dropped[i + 1];
-        const act = clipText(t.content, 45);
-        const res = next && next.role === 'assistant' ? clipText(next.content, 95) : '';
-        digestLines.push(`R${roundIdx}: 行动「${act}」→ ${res}`);
-        roundIdx++;
-        if (next && next.role === 'assistant') i++;
-      } else {
-        digestLines.push(`开局: ${clipText(t.content, 110)}`);
+    if (!hasStateRecaps) {
+      const digestLines = [];
+      let roundIdx = 1;
+      for (let i = 0; i < dropped.length; i++) {
+        const t = dropped[i];
+        if (t.role === 'user') {
+          const next = dropped[i + 1];
+          const act = clipText(t.content, 40);
+          const res = next && next.role === 'assistant' ? clipText(next.content, 85) : '';
+          digestLines.push(`R${roundIdx}: ${act} → ${res}`);
+          roundIdx++;
+          if (next && next.role === 'assistant') i++;
+        } else {
+          digestLines.push(`开局: ${clipText(t.content, 100)}`);
+        }
       }
+      const recentDigest = digestLines.slice(-14).join('\n');
+      out.push({
+        role: 'user',
+        content: `（前期剧情摘要）\n${clipText(recentDigest, mode === 'eco' ? 1100 : 1600)}`,
+      });
+      out.push({
+        role: 'assistant',
+        content: `已根据《${scriptName}》当前实体状态、账本与摘要继续推演。`,
+      });
     }
-    const recentDigest = digestLines.slice(-14).join('\n');
-    out.push({
-      role: 'user',
-      content: `（系统自动压缩的前期剧情摘要，仅作连贯记忆参考）\n${clipText(recentDigest, mode === 'eco' ? 1200 : 1800)}`,
-    });
-    out.push({
-      role: 'assistant',
-      content: `已结合《${scriptName}》当前最新实体状态与账本继续后续剧情推演。`,
-    });
   }
 
   for (let i = 0; i < kept.length; i++) {
     const t = kept[i];
     let content = String(t.content || '');
-    // 非最后两条旧 AI 文本若极长，在省流模式下适度截断
-    if (mode !== 'full' && t.role === 'assistant' && i < kept.length - 2 && content.length > 2000) {
-      content = content.slice(0, 1400) + '\n…（本回合后半略）';
+    if (mode !== 'full' && t.role === 'assistant' && i < kept.length - 2 && content.length > 1800) {
+      content = content.slice(0, 1200) + '\n…（前轮后半略）';
     }
     out.push({ role: t.role, content });
   }
@@ -206,30 +209,27 @@ function buildSystemPrompt(script, state, diceResults, opts) {
   const groupNames = [...new Set(allEntities(script, state).filter((e) => !e.hidden).map((e) => e.group))];
   const parts = [];
 
-  // 剧本数据协议：解释表格各部分语义与更新义务 + 严格语言与防串设定隔离
+  // 剧本数据协议：状态驱动记忆 + 严格语言与防串设定隔离
   parts.push(
     [
-      '=== 剧本数据协议（最高优先级，务必先读懂） ===',
-      `【当前唯一生效剧本】《${script.name || '未命名剧本'}》（剧本ID: ${script.id}｜世界线: ${state.worldlineId}）`,
-      '【严格防串设定铁律】你当前只推演上述唯一剧本与世界线！只能使用本系统提示下方的「世界背景」「实体与属性」「账本」「剧情点」与「图鉴词条」中真实存在的设定，严禁把其他无关作品、通用网文模板、其它剧本的人物/地名/规则（或模型自身记忆中的其他设定）混入本局，也不得将系统协议条文原文照抄作为账本或实体属性值。',
-      '【输出语言铁律（务必严格遵守）】除非剧本自身世界背景明确要求外语对白/专有名词，否则全部剧情正文、角色台词、心理描写，以及末尾 JSON 里的 ledgers、entityUpdates（group/name/attrGroup/attrName/value）、plotPoints、worldline、options 必须 100% 使用自然流畅的【简体中文】输出！严禁输出整段英文、中英夹杂，严禁输出 <think> 等英文思考过程！',
-      '',
-      '【实体与属性】按"实体组 → 实体 → [属性组]"分级列出（本剧本包含：' + (groupNames.join('、') || '无') + '），组名即含义（角色、地点、组织、物品、世界线、玩家主控面板……以作者命名为准）。',
-      '每个属性格式为 `- 属性名: 当前值 〈规则：...〉`，更新时必须使用它所属的【实体组】【实体名】【属性组】【属性名】逐字匹配。实体与属性 = 剧本世界的客观真相，剧情推进时同步修改。',
-      '',
-      '【持续状态账本】每项包含「协议/职责」与「当前记录」。协议/职责是你必须遵守的行为约束；当前记录是展示给玩家的实时账本，每回合随剧情变化输出更新后的完整记录文本（勿直接照抄协议原文）。',
-      '',
-      '【随机机制与命中区间】凡结果存在明显不确定性的行动，必须采用"本回合系统掷骰结果"中给出的数值与命中说明，严禁自行编造骰子数值或无视掷骰结果。',
-      '',
-      '【一次性剧情点】按各自触发条件推进，状态标记为：未触发/进行中/已完成/被改变/失效。玩家改变前置条件后，对应剧情点不得机械照搬原定内容。',
-      '',
-      '【图鉴词条】未解锁词条对玩家不可见，禁止提前透露其内容；剧情中正式揭示某概念/人物/地点时，在更新块中解锁对应词条。',
-      '',
-      '【循环事件】按其频率在合适时机自然发生。【预设行动】是玩家可以直接采用的快捷行动。',
-      '',
-      '这些数据会实时渲染给玩家（右侧状态面板、图鉴等），所以：只要剧情导致了任何设定层面的变化——人物位置/身体状态/目标/关系/物品/认知变动、实体新增、账本内容变化、剧情点推进、词条解锁、世界线变动——你都必须在回复末尾的 JSON 更新块中如实同步，一项都不能漏。',
+      '=== 剧本数据协议（最高优先级） ===',
+      `【当前唯一生效剧本】《${script.name || '未命名剧本'}》（ID:${script.id}｜世界线:${state.worldlineId}）`,
+      '【状态驱动记忆规范】系统只随附最近数回合完整对话，更早的剧情真相全部沉淀在下方的「前情关键纪要」「实体名录与属性」「持续状态账本」及「剧情点状态」中。推演前请依据这些客观状态判断当前局势，并在回复末尾 JSON 中同步变更与本回合一句纪要(recap)，让下一回合无需读取全量历史也能准确接续。',
+      '【防串设定与中文铁律】严禁混入其他作品/无关剧本的人物或设定，不得照抄系统协议原文；除非剧本明确要求外语，全文正文、台词、账本、实体值、recap 与 options 必须 100% 使用【简体中文】，严禁输出 <think> 等英文思考！',
+      `【同步义务】实体组(${groupNames.join('、') || '无'})更新须逐字使用既有【实体组/实体名/属性组/属性名】；账本输出完整最新内容；未解锁词条不可剧透。`,
     ].join('\n')
   );
+
+  if (Array.isArray(state.turnRecaps) && state.turnRecaps.length) {
+    const keepCount = Math.max(0, Number(opts.historyTurns || 2));
+    const olderRecaps = state.turnRecaps.length > keepCount
+      ? state.turnRecaps.slice(0, state.turnRecaps.length - keepCount)
+      : state.turnRecaps;
+    if (olderRecaps.length) {
+      const recapText = olderRecaps.slice(-18).map((r) => `- 第${r.turn}回合：${r.text}`).join('\n');
+      parts.push('=== 前情关键纪要（已发生事实，结合实体与账本判断当前局势） ===\n' + recapText);
+    }
+  }
 
   const bgLines = [];
   if (v.startTime) bgLines.push(`开局时间锚点：${v.startTime}`);
@@ -316,6 +316,7 @@ function buildSystemPrompt(script, state, diceResults, opts) {
       '  "plotPoints": [ { "title": "剧情点标题", "status": "进行中|已完成|被改变|失效" } ],',
       '  "lexiconUnlock": [ "新解锁词条" ],',
       '  "worldline": { "name": "世界线名", "divergence": "变动率" },',
+      '  "recap": "用1句话总结本回合新发生的关键事实/状态变动，供后续回合低消耗记忆",',
       '  "options": [ "为下一回合提供的可选行动建议，2~4 条，每条一句话" ]',
       '}',
       '```',
@@ -498,8 +499,16 @@ function registerLookupRow(lookups, row) {
   return key;
 }
 
-function applyUpdates(script, state, updates) {
-  if (!updates || typeof updates !== 'object') return { parsed: false, ledgers: 0, entities: 0, plots: 0, lexicon: 0, changes: [] };
+function applyUpdates(script, state, updates, narrativeFallback = '') {
+  if (!Array.isArray(state.turnRecaps)) state.turnRecaps = [];
+  if (!updates || typeof updates !== 'object') {
+    const fb = clipText(narrativeFallback, 85);
+    if (fb) {
+      state.turnRecaps.push({ turn: state.turn || 1, text: fb });
+      if (state.turnRecaps.length > 24) state.turnRecaps.splice(0, state.turnRecaps.length - 24);
+    }
+    return { parsed: false, ledgers: 0, entities: 0, plots: 0, lexicon: 0, changes: [] };
+  }
   if (!Array.isArray(state.dynamicEntities)) state.dynamicEntities = [];
   const stats = { parsed: true, ledgers: 0, entities: 0, plots: 0, lexicon: 0, changes: [] };
   const lookups = buildLookups(script, state);
@@ -602,6 +611,11 @@ function applyUpdates(script, state, updates) {
     if (state.worldline.name !== oldName || state.worldline.divergence !== oldDiv) {
       stats.changes.push({ kind: 'worldline', key: 'main', label: '世界线变动' + (state.worldline.divergence ? '（' + state.worldline.divergence + '）' : ''), del: false, old: oldName, now: state.worldline.name });
     }
+  }
+  const recapRaw = updates.recap ? clipText(updates.recap, 110) : clipText(narrativeFallback, 85);
+  if (recapRaw) {
+    state.turnRecaps.push({ turn: state.turn || 1, text: recapRaw });
+    if (state.turnRecaps.length > 24) state.turnRecaps.splice(0, state.turnRecaps.length - 24);
   }
   return stats;
 }

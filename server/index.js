@@ -459,12 +459,14 @@ app.post('/api/scripts/:id/turn', auth.requireAuth, express.json({ limit: '2mb' 
 
   try {
     const lastAssist = save.turns.slice(-2).map((t) => String(t.content || '').slice(0, 800)).join('\n');
+    const ledgerHints = Object.values(save.state.ledgers || {}).filter(Boolean).join('\n');
+    const historyTurns = Number(settings.ai.historyTurns ?? 2);
     const systemPrompt = buildSystemPrompt(script, save.state, dice, {
       ...opts,
-      activeHintsText: action + '\n' + lastAssist,
+      historyTurns,
+      activeHintsText: action + '\n' + lastAssist + '\n' + ledgerHints,
     });
-    const historyTurns = Number(settings.ai.historyTurns ?? 6);
-    const recent = buildHistoryMessages(script.name, save.turns, historyTurns, opts.entityMode);
+    const recent = buildHistoryMessages(script.name, save.turns, historyTurns, opts.entityMode, save.state.turnRecaps);
     const reminder =
       `\n\n（系统提醒：当前剧本为《${script.name}》，请务必用简体中文输出；严禁引入无关剧本设定或英文思考；若有设定变化，请在末尾 \`\`\`json 块中逐字匹配实体与账本名称并同步。）`;
     const messages = [
@@ -511,7 +513,7 @@ app.post('/api/scripts/:id/turn', auth.requireAuth, express.json({ limit: '2mb' 
     const totalTokens = Number(apiUsage?.total_tokens || ((apiUsage?.prompt_tokens || 0) + (apiUsage?.completion_tokens || 0)) || estimatedTokens);
     store.recordUserUsage(req.user.id, totalTokens, Boolean(settings._isSharedAI));
 
-    const stats = applyUpdates(script, save.state, updates);
+    const stats = applyUpdates(script, save.state, updates, narrative);
     save.state.turn = (save.state.turn || 1) + 1;
 
     const userTurn = { role: 'user', content: action, ts: Date.now(), ...(isSystem ? { isSystem: true } : {}) };

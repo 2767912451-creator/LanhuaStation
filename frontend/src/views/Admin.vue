@@ -323,17 +323,17 @@ const profileForm = reactive({
   model: '',
   temperature: 0.9,
   maxTokens: 8192,
-  historyTurns: 6,
+  historyTurns: 2,
   entityMode: 'eco',
   lowThinking: true,
-  dailyTurnLimit: 60,
+  dailyTurnLimit: 0,
   stream: true,
 });
 
 const siteDefaultHighCost = computed(() => {
   const s = overview.value?.sharedConfig?.siteDefault;
   if (!s) return false;
-  return s.historyTurns === 0 || s.historyTurns > 10 || s.entityMode === 'full' || s.maxTokens > 12000 || s.lowThinking === false;
+  return s.historyTurns === 0 || s.historyTurns > 6 || s.entityMode === 'full' || s.maxTokens > 12000 || s.lowThinking === false;
 });
 
 function modeLabel(m) {
@@ -350,9 +350,9 @@ function fmtTokens(n) {
 async function applySiteEco() {
   applyingEco.value = true;
   try {
-    await api.saveSettings({ ai: { entityMode: 'eco', historyTurns: 6, maxTokens: 8192, lowThinking: true } });
+    await api.saveSettings({ ai: { entityMode: 'eco', historyTurns: 2, maxTokens: 8192, lowThinking: true } });
     await load(true);
-    ElMessage.success('已将站点默认 AI 切换为「超省控费」模式（history=6, eco, maxTokens=8192, 低思考）');
+    ElMessage.success('已将站点默认 AI 切换为「状态记忆省流」模式（只发最近2轮+实体/账本/纪要，eco，低思考）');
   } catch (e) {
     ElMessage.error(e.message || '切换失败');
   } finally {
@@ -376,7 +376,7 @@ function openProfileDialog(p) {
     profileForm.model = p.model;
     profileForm.temperature = Number(p.temperature ?? 0.9);
     profileForm.maxTokens = Number(p.maxTokens || 8192);
-    profileForm.historyTurns = Number(p.historyTurns ?? 6);
+    profileForm.historyTurns = Number(p.historyTurns ?? 2);
     profileForm.entityMode = p.entityMode || 'eco';
     profileForm.lowThinking = p.lowThinking !== false;
     profileForm.dailyTurnLimit = Number(p.dailyTurnLimit || 0);
@@ -390,10 +390,10 @@ function openProfileDialog(p) {
     profileForm.model = 'deepseek-chat';
     profileForm.temperature = 0.9;
     profileForm.maxTokens = 8192;
-    profileForm.historyTurns = 6;
+    profileForm.historyTurns = 2;
     profileForm.entityMode = 'eco';
     profileForm.lowThinking = true;
-    profileForm.dailyTurnLimit = 60;
+    profileForm.dailyTurnLimit = 0;
     profileForm.stream = true;
   }
   profileDialog.value = true;

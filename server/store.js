@@ -329,7 +329,7 @@ function defaultSettings() {
       temperature: 0.9,
       maxTokens: 8192,
       stream: true,
-      historyTurns: 6,
+      historyTurns: 2,
       entityMode: 'eco',
       lowThinking: true,
       allowGuestUse: false, // 管理员可开启：允许未配置 Key 的其他登录玩家使用站点默认 AI 进行推演（绝不回传 Key）
@@ -460,7 +460,7 @@ function getAdminSharedConfig() {
       ready: Boolean(site.ai.apiKey && site.ai.baseURL),
       temperature: Number(site.ai.temperature ?? 0.9),
       maxTokens: Number(site.ai.maxTokens || 8192),
-      historyTurns: Number(site.ai.historyTurns ?? 6),
+      historyTurns: Number(site.ai.historyTurns ?? 2),
       entityMode: site.ai.entityMode || 'eco',
       lowThinking: site.ai.lowThinking !== false,
       stream: site.ai.stream !== false,
@@ -476,7 +476,7 @@ function getAdminSharedConfig() {
       ready: Boolean(p.apiKey && p.baseURL),
       temperature: Number(p.temperature ?? 0.9),
       maxTokens: Number(p.maxTokens || 8192),
-      historyTurns: Number(p.historyTurns ?? 6),
+      historyTurns: Number(p.historyTurns ?? 2),
       entityMode: p.entityMode || 'eco',
       lowThinking: p.lowThinking !== false,
       dailyTurnLimit: Number(p.dailyTurnLimit || 0),
@@ -512,7 +512,7 @@ function saveAdminSharedProfile(data = {}) {
     model,
     temperature: Number(data.temperature ?? 0.9),
     maxTokens: Math.max(512, Number(data.maxTokens || 8192)),
-    historyTurns: Math.max(1, Number(data.historyTurns || 6)),
+    historyTurns: Math.max(1, Number(data.historyTurns || 2)),
     entityMode: validMode,
     lowThinking: data.lowThinking !== false,
     dailyTurnLimit: Math.max(0, Number(data.dailyTurnLimit || 0)),
@@ -613,7 +613,7 @@ function getEffectiveAISettings(user) {
   const shared = getSharedAIForUser(user);
   if (shared) {
     const pAi = shared.ai;
-    const capHist = Number(pAi.historyTurns || 6);
+    const capHist = Number(pAi.historyTurns || 2);
     const uHist = Number(userSet.ai.historyTurns ?? capHist);
     const effectiveHistory = capHist > 0 ? (uHist > 0 ? Math.min(uHist, capHist) : capHist) : uHist;
     const capTokens = Number(pAi.maxTokens || 8192);

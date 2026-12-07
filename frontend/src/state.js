@@ -24,7 +24,7 @@ export const appSettings = reactive({
     temperature: 0.9,
     maxTokens: 8192,
     stream: true,
-    historyTurns: 6,
+    historyTurns: 2,
     entityMode: 'eco',
     lowThinking: true,
     allowGuestUse: false,

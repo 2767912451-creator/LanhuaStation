@@ -82,8 +82,8 @@
       </div>
       <div class="form-row"><label>携带历史回合数</label>
         <div class="ctrl">
-          <el-input-number v-model="ai.historyTurns" :min="0" :max="100" :step="2" />
-          <div class="setting-hint">推荐设 <b>4~6</b>（更早回合会自动压缩为前情摘要，实体与账本仍每轮同步）。<b>设 0 会每回合重发全部历史导致费用随回合翻倍！</b></div>
+          <el-input-number v-model="ai.historyTurns" :min="0" :max="100" :step="1" />
+          <div class="setting-hint">推荐设 <b>2~3</b>（只发最近 2 轮完整对话；更早剧情自动由「关键纪要 + 实体名录 + 状态账本」记忆，彻底避免烧 Token）。<b>设 0 会每回合重发全部历史导致费用翻倍！</b></div>
         </div>
       </div>
       <div class="form-row"><label>实体上下文</label>
@@ -148,12 +148,12 @@ const hasApiConfigured = ref(false);
 const siteAiAvailable = ref(false);
 const sharedAiLabel = ref('');
 const isAdmin = ref(false);
-const ai = reactive({ mode: 'api', baseURL: '', apiKey: '', model: '', temperature: 0.9, maxTokens: 8192, stream: true, historyTurns: 6, entityMode: 'eco', lowThinking: true, allowGuestUse: false });
-const isHighCostConfig = computed(() => ai.historyTurns === 0 || ai.historyTurns > 10 || ai.entityMode === 'full' || ai.maxTokens > 12000 || ai.lowThinking === false);
+const ai = reactive({ mode: 'api', baseURL: '', apiKey: '', model: '', temperature: 0.9, maxTokens: 8192, stream: true, historyTurns: 2, entityMode: 'eco', lowThinking: true, allowGuestUse: false });
+const isHighCostConfig = computed(() => ai.historyTurns === 0 || ai.historyTurns > 6 || ai.entityMode === 'full' || ai.maxTokens > 12000 || ai.lowThinking === false);
 
 async function applyEcoPreset() {
   ai.entityMode = 'eco';
-  ai.historyTurns = 6;
+  ai.historyTurns = 2;
   ai.maxTokens = 8192;
   ai.lowThinking = true;
   await save();
