@@ -105,7 +105,7 @@ export function streamTurn(scriptId, action, handlers) {
       else if (evt.type === 'dice') handlers.onDice?.(evt.dice);
       else if (evt.type === 'done') {
         settled = true;
-        handlers.onDone?.(evt.save, evt.stats, evt.parsed, evt.changes, evt.revealed);
+        handlers.onDone?.(evt.save, evt.stats, evt.parsed, evt.changes, evt.revealed, evt.usage);
       } else if (evt.type === 'error') {
         settled = true;
         handlers.onError?.(evt.message, evt.code || '');

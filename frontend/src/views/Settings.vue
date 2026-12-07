@@ -25,6 +25,13 @@
       ⚠ 你还没有配置 API 接口，目前无法进行 AI 推演。请参考下方说明填入<b>接口地址、API Key 和模型名</b>后保存。
     </div>
 
+    <div v-if="isHighCostConfig && authState.user" class="omni-card" style="padding: 14px 18px; margin-bottom: 18px; border-color: rgba(230, 162, 60, 0.7); background: rgba(230, 162, 60, 0.12); display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
+      <div style="flex: 1; font-size: 13px; line-height: 1.6">
+        <b>💡 控费提醒：</b>当前配置了「{{ ai.historyTurns === 0 ? '无限历史(0)' : `保留${ai.historyTurns}轮历史` }} / {{ ai.entityMode === 'full' ? '全量实体' : ai.entityMode }}」，大型剧本推到 20~30 回合时单次输入可达 10~15 万 Token，费用会成倍上升。
+      </div>
+      <el-button size="small" type="warning" round @click="applyEcoPreset">⚡ 一键切为省流控费（压在2毛内）并保存</el-button>
+    </div>
+
     <div class="omni-card" style="padding: 20px 24px; margin-bottom: 18px">
       <h3 style="margin: 0 0 14px">AI 接口配置（OpenAI 兼容协议）</h3>
       <div class="form-row"><label>接口地址 baseURL</label>
@@ -55,7 +62,13 @@
       <div class="form-row"><label>最大输出 tokens</label>
         <div class="ctrl">
           <el-input-number v-model="ai.maxTokens" :min="512" :max="65536" :step="1024" />
-          <div class="setting-hint">思考型模型的推理过程也占此额度，建议设为 16384~32768</div>
+          <div class="setting-hint">含模型思考过程额度；推荐设 4096~8192（过大会让思考模型单次消费暴涨）</div>
+        </div>
+      </div>
+      <div class="form-row"><label>减少思考耗费</label>
+        <div class="ctrl">
+          <el-switch v-model="ai.lowThinking" active-text="低思考省费（推荐）" inactive-text="默认全思考" />
+          <div class="setting-hint">开启后会向 Gemini / OpenAI 兼容接口发送 <code>reasoning_effort: low</code>，大幅减少隐形思考 Token 扣费</div>
         </div>
       </div>
       <div class="form-row"><label>流式输出</label>
@@ -69,16 +82,18 @@
       </div>
       <div class="form-row"><label>携带历史回合数</label>
         <div class="ctrl">
-          <el-input-number v-model="ai.historyTurns" :min="0" :max="1000" :step="10" />
-          <div class="setting-hint">0 = 携带全部历史（长上下文推荐）；若想省流量/提速可设 15~30（实体和账本每回合都会全量注入，不会忘）</div>
+          <el-input-number v-model="ai.historyTurns" :min="0" :max="100" :step="2" />
+          <div class="setting-hint">推荐设 <b>4~6</b>（更早回合会自动压缩为前情摘要，实体与账本仍每轮同步）。<b>设 0 会每回合重发全部历史导致费用随回合翻倍！</b></div>
         </div>
       </div>
       <div class="form-row"><label>实体上下文</label>
         <div class="ctrl">
           <el-radio-group v-model="ai.entityMode">
-            <el-radio-button value="lite">精简（长字段截断，省 Token）</el-radio-button>
-            <el-radio-button value="full">全量（完整注入，推荐长上下文模型）</el-radio-button>
+            <el-radio-button value="eco">超省控费（推荐，省75%+）</el-radio-button>
+            <el-radio-button value="lite">均衡精简（省55%）</el-radio-button>
+            <el-radio-button value="full">全量注入（极费钱）</el-radio-button>
           </el-radio-group>
+          <div class="setting-hint">超省控费只完整注入当前主角、已变动及本幕出场角色，未出场角色仅列索引，把单回合控制在 1~2 万 Token</div>
         </div>
       </div>
       <div v-if="isAdmin" class="form-row"><label>共享 AI 授权</label>
@@ -93,6 +108,13 @@
       <div v-if="testResult" :style="{ color: testResult.ok ? '#67c23a' : 'var(--omni-danger)', fontSize: '13px', marginTop: '8px' }">
         {{ testResult.ok ? '✓ 连通成功：' + testResult.reply : '✗ ' + testResult.error }}
       </div>
+    </div>
+
+    <div v-if="isHighCostConfig && authState.user" class="omni-card" style="padding: 14px 18px; margin-bottom: 18px; border-color: rgba(230, 162, 60, 0.7); background: rgba(230, 162, 60, 0.12); display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
+      <div style="flex: 1; font-size: 13px; line-height: 1.6">
+        <b>💡 控费提醒：</b>当前配置了「{{ ai.historyTurns === 0 ? '无限历史(0)' : `保留${ai.historyTurns}轮历史` }} / {{ ai.entityMode === 'full' ? '全量实体' : ai.entityMode }}」，大型剧本推到 20~30 回合时单次输入可达 10~15 万 Token，费用会成倍上升。
+      </div>
+      <el-button size="small" type="warning" round @click="applyEcoPreset">⚡ 一键切为省流控费（压在2毛内）并保存</el-button>
     </div>
 
     <div class="omni-card" style="padding: 20px 24px; margin-bottom: 18px">
@@ -113,7 +135,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage } from 'element-plus';
 import { api } from '../api';
 import { appSettings, applyDisplayVars, applyTheme, authState, loadAppSettings, openAuthModal, refreshAuth } from '../state';
@@ -126,7 +148,16 @@ const hasApiConfigured = ref(false);
 const siteAiAvailable = ref(false);
 const sharedAiLabel = ref('');
 const isAdmin = ref(false);
-const ai = reactive({ mode: 'api', baseURL: '', apiKey: '', model: '', temperature: 0.9, maxTokens: 32768, stream: true, historyTurns: 0, entityMode: 'full', allowGuestUse: false });
+const ai = reactive({ mode: 'api', baseURL: '', apiKey: '', model: '', temperature: 0.9, maxTokens: 8192, stream: true, historyTurns: 6, entityMode: 'eco', lowThinking: true, allowGuestUse: false });
+const isHighCostConfig = computed(() => ai.historyTurns === 0 || ai.historyTurns > 10 || ai.entityMode === 'full' || ai.maxTokens > 12000 || ai.lowThinking === false);
+
+async function applyEcoPreset() {
+  ai.entityMode = 'eco';
+  ai.historyTurns = 6;
+  ai.maxTokens = 8192;
+  ai.lowThinking = true;
+  await save();
+}
 const display = reactive({ theme: 'dark', fontSize: 17, fontFamily: 'system', lineHeight: 'normal', showBackground: true });
 
 async function load() {

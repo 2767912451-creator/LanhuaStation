@@ -63,36 +63,141 @@ function rollDice(script, diceEnabled) {
   return results;
 }
 
-// ---------- 实体上下文（按 实体组 -> 实体 -> 属性组 树形紧凑排版，节省约 30% Token） ----------
-function entityContext(script, state, mode) {
+// ---------- 实体上下文（支持 full / lite / eco 三档按需精简，大幅降低长剧本 Token 消耗） ----------
+function clipText(str, maxLen) {
+  const s = String(str ?? '').replace(/\s+/g, ' ').trim();
+  if (!maxLen || s.length <= maxLen) return s;
+  return s.slice(0, maxLen) + '…';
+}
+
+function entityContext(script, state, mode, activeHintsText = '') {
+  const isEco = mode === 'eco';
+  const isLite = mode === 'lite';
+  const entityValues = (state && state.entityValues) || {};
+  const dynamicList = (state && state.dynamicEntities) || [];
+  const dynSet = new Set(dynamicList.map((d) => `${d.group}|${d.name}`));
+  const hints = String(activeHintsText || '');
+
+  // 先标记哪些实体处于"活跃状态"（玩家主控、属性值曾发生变化、动态新增、或在最近对话中提及）
+  const activeEntities = new Set();
   const groups = [];
   for (const e of allEntities(script, state)) {
     if (e.hidden) continue;
+    const key = `${e.group}|${e.name}|${e.attrGroup}|${e.attrName}`;
+    const entKey = `${e.group}|${e.name}`;
+    const changed = Object.prototype.hasOwnProperty.call(entityValues, key);
+    if (e.isPlayer || e.group === '玩家' || e.group === '玩家主控面板' || changed || dynSet.has(entKey) || (hints && e.name && hints.includes(e.name))) {
+      activeEntities.add(entKey);
+    }
+
     let g = groups.find((x) => x.group === e.group);
     if (!g) { g = { group: e.group, entities: [] }; groups.push(g); }
     let ent = g.entities.find((x) => x.name === e.name);
-    if (!ent) { ent = { name: e.name, isPlayer: e.isPlayer, attrGroups: [] }; g.entities.push(ent); }
+    if (!ent) { ent = { name: e.name, entKey, isPlayer: e.isPlayer, attrGroups: [] }; g.entities.push(ent); }
     const agName = e.attrGroup || '基础';
     let ag = ent.attrGroups.find((x) => x.name === agName);
     if (!ag) { ag = { name: agName, attrs: [] }; ent.attrGroups.push(ag); }
+
     let value = entityValue(script, state, e);
-    if (mode === 'lite' && value.length > 600) value = value.slice(0, 300) + '……（略）';
-    ag.attrs.push({ attrName: e.attrName, value, rule: e.rule });
+    if (isEco) {
+      value = clipText(value, activeEntities.has(entKey) ? 140 : 60);
+    } else if (isLite) {
+      value = clipText(value, activeEntities.has(entKey) ? 260 : 120);
+    }
+    ag.attrs.push({ attrName: e.attrName, value, rule: e.rule, changed });
   }
+
   const lines = [];
   for (const g of groups) {
     lines.push(`#### 实体组「${g.group}」`);
     for (const ent of g.entities) {
+      const isAct = activeEntities.has(ent.entKey);
+      // eco 模式下，未出场也未变动的背景实体压成 1 行索引（保留组名/实体名与首条概要，省去 70%+ Token）
+      if (isEco && !isAct) {
+        const firstAttr = ent.attrGroups[0]?.attrs[0];
+        const brief = firstAttr ? `${firstAttr.attrName}:${firstAttr.value}` : '待出场';
+        lines.push(`◆ ${ent.name}｜${clipText(brief, 70)}`);
+        continue;
+      }
       lines.push(`◆ ${ent.name}${ent.isPlayer ? '（玩家主控）' : ''}`);
       for (const ag of ent.attrGroups) {
-        lines.push(`  [${ag.name}]`);
-        for (const a of ag.attrs) {
-          lines.push(`    - ${a.attrName}: ${a.value}${a.rule ? ` 〈规则：${a.rule}〉` : ''}`);
+        if (isLite || isEco) {
+          const inline = ag.attrs.map((a) => `${a.attrName}:${a.value}`).join('；');
+          lines.push(`  [${ag.name}] ${inline}`);
+        } else {
+          lines.push(`  [${ag.name}]`);
+          for (const a of ag.attrs) {
+            lines.push(`    - ${a.attrName}: ${a.value}${a.rule ? ` 〈规则：${a.rule}〉` : ''}`);
+          }
         }
       }
     }
   }
   return lines.join('\n');
+}
+
+function compactBackground(bgText, turn, mode) {
+  const s = String(bgText || '').trim();
+  if (!s) return '（无）';
+  if (mode === 'full') return s;
+  const limit = mode === 'eco' ? (turn <= 1 ? 7000 : 3800) : (turn <= 1 ? 11000 : 6200);
+  if (s.length <= limit) return s;
+  const head = Math.floor(limit * 0.65);
+  const tail = limit - head;
+  return s.slice(0, head) + '\n……（中间部分设定首回合已载入，此处省略约 ' + (s.length - limit) + ' 字以节省额度）……\n' + s.slice(-tail);
+}
+
+// 压缩超出窗口的历史回合为精简前情摘要（0 额外 API 调用成本，防止长线游玩滚雪球扣费）
+function buildHistoryMessages(scriptName, turns, historyTurns, mode) {
+  const list = Array.isArray(turns) ? turns : [];
+  const keepPairs = Number(historyTurns ?? 6);
+  let kept = list;
+  const out = [];
+
+  if (keepPairs > 0 && list.length > keepPairs * 2) {
+    const dropped = list.slice(0, list.length - keepPairs * 2);
+    kept = list.slice(-keepPairs * 2);
+    const digestLines = [];
+    let roundIdx = 1;
+    for (let i = 0; i < dropped.length; i++) {
+      const t = dropped[i];
+      if (t.role === 'user') {
+        const next = dropped[i + 1];
+        const act = clipText(t.content, 45);
+        const res = next && next.role === 'assistant' ? clipText(next.content, 95) : '';
+        digestLines.push(`R${roundIdx}: 行动「${act}」→ ${res}`);
+        roundIdx++;
+        if (next && next.role === 'assistant') i++;
+      } else {
+        digestLines.push(`开局: ${clipText(t.content, 110)}`);
+      }
+    }
+    const recentDigest = digestLines.slice(-14).join('\n');
+    out.push({
+      role: 'user',
+      content: `（系统自动压缩的前期剧情摘要，仅作连贯记忆参考）\n${clipText(recentDigest, mode === 'eco' ? 1200 : 1800)}`,
+    });
+    out.push({
+      role: 'assistant',
+      content: `已结合《${scriptName}》当前最新实体状态与账本继续后续剧情推演。`,
+    });
+  }
+
+  for (let i = 0; i < kept.length; i++) {
+    const t = kept[i];
+    let content = String(t.content || '');
+    // 非最后两条旧 AI 文本若极长，在省流模式下适度截断
+    if (mode !== 'full' && t.role === 'assistant' && i < kept.length - 2 && content.length > 2000) {
+      content = content.slice(0, 1400) + '\n…（本回合后半略）';
+    }
+    out.push({ role: t.role, content });
+  }
+
+  // 确保角色交替合法（预设开局第 1 条为 assistant 时补前置 user 指令）
+  if (out.length > 0 && out[0].role === 'assistant') {
+    out.unshift({ role: 'user', content: `（系统指令）请严格按照《${scriptName}》当前剧本设定输出开局回合。` });
+  }
+  return out;
 }
 
 // ---------- 提示词组装 ----------
@@ -131,7 +236,7 @@ function buildSystemPrompt(script, state, diceResults, opts) {
   if (state.worldline && (state.worldline.name || state.worldline.divergence)) {
     bgLines.push(`当前世界线：${state.worldline.name || state.worldlineId}${state.worldline.divergence ? `（变动率 ${state.worldline.divergence}）` : ''}`);
   }
-  bgLines.push(v.worldBackground || '（无）');
+  bgLines.push(compactBackground(v.worldBackground, state.turn || 1, opts.entityMode));
   parts.push('=== 世界背景 ===\n' + bgLines.join('\n'));
 
   const rules = [];
@@ -139,10 +244,14 @@ function buildSystemPrompt(script, state, diceResults, opts) {
   rules.push(`- 固定开局：${opts.fixedOpenEnabled ? '开启。开局回合按剧本预设的固定开局内容推进。' : '关闭。开局由 AI 自由生成。'}`);
   rules.push('- 严格遵循世界背景中的所有禁则与输出格式要求；玩家主控角色的行动、台词、思想由玩家决定，AI 不得代写。');
   rules.push('- NPC 与世界保持自主性：可以拒绝、隐瞒、犯错；重大事件需有铺垫与后果。');
-  rules.push('- 每回合正文篇幅充实饱满：剧本另有规定时按规定，未规定时正文不少于 1000 字。');
+  if (opts.entityMode === 'eco') {
+    rules.push('- 每回合正文凝练生动（约 600~1000 字），直入冲突与互动细节，避免冗长凑字。');
+  } else {
+    rules.push('- 每回合正文篇幅充实饱满：剧本另有规定时按规定，未规定时正文不少于 1000 字。');
+  }
   parts.push('=== 核心规则 ===\n' + rules.join('\n'));
 
-  parts.push('=== 实体与属性（当前世界线实时状态，推演后须同步更新） ===\n' + entityContext(script, state, opts.entityMode));
+  parts.push('=== 实体与属性（当前世界线实时状态，推演后须同步更新） ===\n' + entityContext(script, state, opts.entityMode, opts.activeHintsText));
 
   if (script.randomMechanics.length) {
     const lines = [];
@@ -163,18 +272,25 @@ function buildSystemPrompt(script, state, diceResults, opts) {
   if (script.states.length) {
     const lines = script.states.map((s) => {
       const cur = state.ledgers[s.title];
-      return `◆ ${s.title}\n  - 协议/职责：${s.desc || '—'}\n  - 当前记录：${cur || '（尚无动态记录，请按职责开始记录）'}`;
+      const duty = opts.entityMode !== 'full' && cur ? clipText(s.desc || '—', 80) : (s.desc || '—');
+      return `◆ ${s.title}\n  - 协议/职责：${duty}\n  - 当前记录：${cur || '（尚无动态记录，请按职责开始记录）'}`;
     });
     parts.push('=== 持续状态账本（遵守职责，并输出给玩家看的实时记录） ===\n' + lines.join('\n'));
   }
 
   if (script.loopEvents.length) {
-    const lines = script.loopEvents.map((e) => `◆ ${e.title}（每 ${e.freqValue} ${e.freqUnit}）：${e.desc}`);
+    const lines = script.loopEvents.map((e) => `◆ ${e.title}（每 ${e.freqValue} ${e.freqUnit}）：${opts.entityMode === 'eco' ? clipText(e.desc, 80) : e.desc}`);
     parts.push('=== 循环事件 ===\n' + lines.join('\n'));
   }
 
   if (script.plotPoints.length) {
-    const lines = script.plotPoints.map((p) => `◆ [${state.plotStatus[p.title] || '未触发'}] ${p.title}（触发时间：${p.triggerTime || '—'}）：${p.desc}`);
+    const lines = script.plotPoints.map((p) => {
+      const st = state.plotStatus[p.title] || '未触发';
+      if (opts.entityMode !== 'full' && (st === '已完成' || st === '失效' || st === '被改变')) {
+        return `◆ [${st}] ${p.title}`;
+      }
+      return `◆ [${st}] ${p.title}（触发时间：${p.triggerTime || '—'}）：${opts.entityMode === 'eco' ? clipText(p.desc, 100) : p.desc}`;
+    });
     parts.push('=== 一次性剧情点（按条件触发，玩家改变前置后不得机械照搬） ===\n' + lines.join('\n'));
   }
 
@@ -490,4 +606,4 @@ function applyUpdates(script, state, updates) {
   return stats;
 }
 
-module.exports = { initState, rollDice, buildSystemPrompt, parseAIResponse, applyUpdates, entityValue, rollOnce, allEntities };
+module.exports = { initState, rollDice, buildSystemPrompt, buildHistoryMessages, parseAIResponse, applyUpdates, entityValue, rollOnce, allEntities };

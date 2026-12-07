@@ -7,7 +7,7 @@ const store = require('./store');
 const auth = require('./auth');
 const privacy = require('./privacy');
 const { importFromExcel, exportToExcel, generateCover } = require('./importer');
-const { initState, rollDice, buildSystemPrompt, parseAIResponse, applyUpdates, allEntities } = require('./prompt');
+const { initState, rollDice, buildSystemPrompt, buildHistoryMessages, parseAIResponse, applyUpdates, allEntities } = require('./prompt');
 const { streamChat } = require('./ai');
 
 const app = express();
@@ -421,10 +421,14 @@ app.post('/api/scripts/:id/turn', auth.requireAuth, express.json({ limit: '2mb' 
       code: 'NO_API_CONFIG',
     });
   }
+  const quota = store.checkSharedQuota(req.user, settings);
+  if (!quota.ok) {
+    return res.status(429).json({ error: quota.msg, code: 'SHARED_QUOTA_EXCEEDED' });
+  }
   const opts = {
     diceEnabled: save.options.diceEnabled,
     fixedOpenEnabled: save.options.firstTurnSource === 'preset',
-    entityMode: settings.ai.entityMode || 'lite',
+    entityMode: settings.ai.entityMode || 'eco',
   };
   const dice = rollDice(script, opts.diceEnabled);
 
@@ -454,13 +458,13 @@ app.post('/api/scripts/:id/turn', auth.requireAuth, express.json({ limit: '2mb' 
   });
 
   try {
-    const systemPrompt = buildSystemPrompt(script, save.state, dice, opts);
-    const historyTurns = Number(settings.ai.historyTurns ?? 0);
-    const recent = (historyTurns > 0 ? save.turns.slice(-historyTurns * 2) : save.turns).map((t) => ({ role: t.role, content: t.content }));
-    // 确保角色交替合法（预设开局第 1 条为 assistant 时补前置 user 指令，防止接口报 400 或忽略系统设定）
-    if (recent.length > 0 && recent[0].role === 'assistant') {
-      recent.unshift({ role: 'user', content: `（系统指令）请严格按照《${script.name}》当前剧本设定输出开局回合。` });
-    }
+    const lastAssist = save.turns.slice(-2).map((t) => String(t.content || '').slice(0, 800)).join('\n');
+    const systemPrompt = buildSystemPrompt(script, save.state, dice, {
+      ...opts,
+      activeHintsText: action + '\n' + lastAssist,
+    });
+    const historyTurns = Number(settings.ai.historyTurns ?? 6);
+    const recent = buildHistoryMessages(script.name, save.turns, historyTurns, opts.entityMode);
     const reminder =
       `\n\n（系统提醒：当前剧本为《${script.name}》，请务必用简体中文输出；严禁引入无关剧本设定或英文思考；若有设定变化，请在末尾 \`\`\`json 块中逐字匹配实体与账本名称并同步。）`;
     const messages = [
@@ -470,11 +474,13 @@ app.post('/api/scripts/:id/turn', auth.requireAuth, express.json({ limit: '2mb' 
     ];
 
     let full = '';
+    let apiUsage = null;
     try {
       full = await streamChat({
         settings,
         messages,
         onDelta: (piece) => send({ type: 'delta', text: piece }),
+        onUsage: (u) => { apiUsage = u; },
         signal: ac.signal,
       });
     } catch (e) {
@@ -499,6 +505,11 @@ app.post('/api/scripts/:id/turn', auth.requireAuth, express.json({ limit: '2mb' 
       res.end();
       return;
     }
+
+    const totalInputChars = messages.reduce((a, m) => a + String(m.content || '').length, 0);
+    const estimatedTokens = Math.round((totalInputChars + full.length) * 1.15);
+    const totalTokens = Number(apiUsage?.total_tokens || ((apiUsage?.prompt_tokens || 0) + (apiUsage?.completion_tokens || 0)) || estimatedTokens);
+    store.recordUserUsage(req.user.id, totalTokens, Boolean(settings._isSharedAI));
 
     const stats = applyUpdates(script, save.state, updates);
     save.state.turn = (save.state.turn || 1) + 1;
@@ -537,6 +548,12 @@ app.post('/api/scripts/:id/turn', auth.requireAuth, express.json({ limit: '2mb' 
       type: 'done',
       stats,
       parsed: !!updates,
+      usage: {
+        totalTokens,
+        promptTokens: apiUsage?.prompt_tokens || null,
+        completionTokens: apiUsage?.completion_tokens || null,
+        estimated: !apiUsage?.total_tokens,
+      },
       changes: visibleChanges,
       save: privacy.sanitizeSaveForClient(script, save, owner),
       revealed: privacy.revealedForTurn(script, save, owner),

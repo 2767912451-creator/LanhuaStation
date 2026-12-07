@@ -37,6 +37,16 @@
 
     <!-- 🌐 共享 API 方案管理（支持多方案独立配置，按用户指派不同 API） -->
     <div class="omni-card" style="padding: 18px 20px; margin-bottom: 20px" v-if="overview?.sharedConfig">
+      <div
+        v-if="siteDefaultHighCost"
+        style="margin-bottom: 14px; padding: 12px 14px; border-radius: 10px; border: 1px solid rgba(230, 162, 60, 0.7); background: rgba(230, 162, 60, 0.12); display: flex; align-items: center; gap: 12px; flex-wrap: wrap"
+      >
+        <div style="flex: 1; font-size: 13px; line-height: 1.6">
+          <b>⚠ 检测到站点默认 AI 仍为高耗配置</b>（{{ overview.sharedConfig.siteDefault.entityMode }} 模式 / 历史保留 {{ overview.sharedConfig.siteDefault.historyTurns || '不限(0)' }} 轮 / 输出上限 {{ overview.sharedConfig.siteDefault.maxTokens }}），大型剧本推到 30 回合单次可达 10 万+ Token。
+        </div>
+        <el-button size="small" type="warning" round :loading="applyingEco" @click="applySiteEco">⚡ 一键切为省流控费（≤2毛/回合）</el-button>
+      </div>
+
       <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px">
         <div>
           <h2 style="margin: 0; font-size: 17px">🌐 共享 API 方案库（每个玩家可单独分配不同 API）</h2>
@@ -65,6 +75,7 @@
             <div><b>模型：</b>{{ overview.sharedConfig.siteDefault.model || '—' }}</div>
             <div class="ellipsis" :title="overview.sharedConfig.siteDefault.baseURL"><b>接口：</b>{{ overview.sharedConfig.siteDefault.baseURL || '—' }}</div>
             <div><b>Key：</b>{{ overview.sharedConfig.siteDefault.keyMask || '（未填写）' }} · {{ overview.sharedConfig.siteDefault.stream ? '流式' : '非流式' }}</div>
+            <div><b>控费：</b>{{ modeLabel(overview.sharedConfig.siteDefault.entityMode) }} · 历史 {{ overview.sharedConfig.siteDefault.historyTurns || '不限' }} 轮 · 上限 {{ overview.sharedConfig.siteDefault.maxTokens }} · {{ overview.sharedConfig.siteDefault.lowThinking ? '低思考' : '全思考' }}</div>
           </div>
           <div class="shared-actions">
             <el-button size="small" :loading="testingId === 'site'" @click="testProfile('site')">测试连通</el-button>
@@ -89,6 +100,7 @@
             <div><b>模型：</b>{{ p.model || '—' }}</div>
             <div class="ellipsis" :title="p.baseURL"><b>接口：</b>{{ p.baseURL || '—' }}</div>
             <div><b>Key：</b>{{ p.keyMask || '（未填写）' }} · {{ p.stream ? '流式' : '非流式' }} · 温度 {{ p.temperature }}</div>
+            <div><b>控费：</b>{{ modeLabel(p.entityMode) }} · 历史 {{ p.historyTurns }} 轮 · 上限 {{ p.maxTokens }} · {{ p.lowThinking ? '低思考' : '全思考' }} · {{ p.dailyTurnLimit > 0 ? `日限 ${p.dailyTurnLimit} 轮` : '不限日轮' }}</div>
           </div>
           <div class="shared-actions">
             <el-button size="small" :loading="testingId === p.id" @click="testProfile(p.id)">测试</el-button>
@@ -184,7 +196,12 @@
         </el-table-column>
         <el-table-column prop="createdScriptCount" label="自建" width="60" />
         <el-table-column prop="playedScriptCount" label="玩过" width="60" />
-        <el-table-column prop="totalTurns" label="回合" width="65" />
+        <el-table-column prop="totalTurns" label="回合" width="60" />
+        <el-table-column label="今日 / 累计Token" width="138">
+          <template #default="{ row }">
+            <span style="font-size: 12px">{{ row.todayTurns || 0 }}轮/{{ fmtTokens(row.todayTokens) }} · 总{{ fmtTokens(row.totalTokens) }}</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="totalSnapshots" label="快照" width="60" />
         <el-table-column label="注册时间" width="152">
           <template #default="{ row }">{{ fmtTime(row.createdAt) }}</template>
@@ -240,6 +257,26 @@
             <el-input-number v-model="profileForm.maxTokens" :min="512" :max="65536" :step="1024" style="width: 100%" />
           </el-form-item>
         </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px">
+          <el-form-item label="上下文控费档位（硬上限）">
+            <el-select v-model="profileForm.entityMode" style="width: 100%">
+              <el-option label="eco 超省控费（推荐，≤2毛/回合）" value="eco" />
+              <el-option label="lite 均衡精简（省55%）" value="lite" />
+              <el-option label="full 全量注入（极费钱）" value="full" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="携带最近历史回合数上限">
+            <el-input-number v-model="profileForm.historyTurns" :min="1" :max="30" :step="1" style="width: 100%" />
+          </el-form-item>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px">
+          <el-form-item label="每日每人共享回合上限（0=不限）">
+            <el-input-number v-model="profileForm.dailyTurnLimit" :min="0" :max="500" :step="10" style="width: 100%" />
+          </el-form-item>
+          <el-form-item label="减少思考耗费（lowThinking）">
+            <el-switch v-model="profileForm.lowThinking" active-text="省费开启" inactive-text="全思考" />
+          </el-form-item>
+        </div>
         <el-form-item label="流式输出">
           <el-radio-group v-model="profileForm.stream">
             <el-radio-button :value="true">开启</el-radio-button>
@@ -260,7 +297,7 @@
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api';
@@ -269,6 +306,7 @@ import { authState, refreshAuth } from '../state';
 const router = useRouter();
 const loaded = ref(false);
 const refreshing = ref(false);
+const applyingEco = ref(false);
 const overview = ref(null);
 const testingId = ref('');
 
@@ -284,9 +322,43 @@ const profileForm = reactive({
   hasKey: false,
   model: '',
   temperature: 0.9,
-  maxTokens: 32768,
+  maxTokens: 8192,
+  historyTurns: 6,
+  entityMode: 'eco',
+  lowThinking: true,
+  dailyTurnLimit: 60,
   stream: true,
 });
+
+const siteDefaultHighCost = computed(() => {
+  const s = overview.value?.sharedConfig?.siteDefault;
+  if (!s) return false;
+  return s.historyTurns === 0 || s.historyTurns > 10 || s.entityMode === 'full' || s.maxTokens > 12000 || s.lowThinking === false;
+});
+
+function modeLabel(m) {
+  return { eco: 'eco 超省', lite: 'lite 均衡', full: 'full 全量' }[m] || m || 'eco';
+}
+
+function fmtTokens(n) {
+  const v = Number(n || 0);
+  if (v >= 1000000) return (v / 1000000).toFixed(2) + 'M';
+  if (v >= 1000) return (v / 1000).toFixed(1) + 'K';
+  return String(v);
+}
+
+async function applySiteEco() {
+  applyingEco.value = true;
+  try {
+    await api.saveSettings({ ai: { entityMode: 'eco', historyTurns: 6, maxTokens: 8192, lowThinking: true } });
+    await load(true);
+    ElMessage.success('已将站点默认 AI 切换为「超省控费」模式（history=6, eco, maxTokens=8192, 低思考）');
+  } catch (e) {
+    ElMessage.error(e.message || '切换失败');
+  } finally {
+    applyingEco.value = false;
+  }
+}
 
 function fmtTime(ts) {
   if (!ts) return '—';
@@ -303,7 +375,11 @@ function openProfileDialog(p) {
     profileForm.hasKey = !!p.hasKey;
     profileForm.model = p.model;
     profileForm.temperature = Number(p.temperature ?? 0.9);
-    profileForm.maxTokens = Number(p.maxTokens || 32768);
+    profileForm.maxTokens = Number(p.maxTokens || 8192);
+    profileForm.historyTurns = Number(p.historyTurns ?? 6);
+    profileForm.entityMode = p.entityMode || 'eco';
+    profileForm.lowThinking = p.lowThinking !== false;
+    profileForm.dailyTurnLimit = Number(p.dailyTurnLimit || 0);
     profileForm.stream = p.stream !== false;
   } else {
     profileForm.id = '';
@@ -313,7 +389,11 @@ function openProfileDialog(p) {
     profileForm.hasKey = false;
     profileForm.model = 'deepseek-chat';
     profileForm.temperature = 0.9;
-    profileForm.maxTokens = 32768;
+    profileForm.maxTokens = 8192;
+    profileForm.historyTurns = 6;
+    profileForm.entityMode = 'eco';
+    profileForm.lowThinking = true;
+    profileForm.dailyTurnLimit = 60;
     profileForm.stream = true;
   }
   profileDialog.value = true;

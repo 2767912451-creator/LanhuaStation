@@ -1,4 +1,4 @@
-// AI 调用：OpenAI 兼容协议（支持流式/非流式，流式失败自动降级 + 瞬态重试 + 思考标签剥离）
+// AI 调用：OpenAI 兼容协议（支持流式/非流式 + 思考标签剥离 + 低思考控费 + 防重复计费重试）
 // 兼容 Gemini（https://generativelanguage.googleapis.com/v1beta/openai）、DeepSeek、Kimi、中转站等
 
 const AI_TIMEOUT_MS = 180000;
@@ -6,7 +6,6 @@ const AI_TIMEOUT_MS = 180000;
 function stripThinkTags(text) {
   let s = String(text || '');
   s = s.replace(/<think>[\s\S]*?<\/think>/gi, '');
-  // 若模型在截断前只开了 <think> 未闭合，移除未闭合思考片段
   const openIdx = s.search(/<think>/i);
   if (openIdx >= 0) {
     s = s.slice(0, openIdx);
@@ -14,7 +13,7 @@ function stripThinkTags(text) {
   return s.trim();
 }
 
-function buildBody(ai, messages, stream) {
+function buildBody(ai, messages, stream, allowReasoningEffort = true) {
   const body = {
     model: ai.model,
     messages,
@@ -22,6 +21,10 @@ function buildBody(ai, messages, stream) {
     temperature: Number(ai.temperature ?? 0.9),
   };
   if (ai.maxTokens) body.max_tokens = Number(ai.maxTokens);
+  // 降低思考模型（如 Gemini 2.5/3/4、OpenAI o/gpt-5 等）的隐形推理 Token 耗费，默认开启以控制成本
+  if (allowReasoningEffort && ai.lowThinking !== false) {
+    body.reasoning_effort = 'low';
+  }
   return body;
 }
 
@@ -47,13 +50,18 @@ function createTimeoutSignal(userSignal, ms = AI_TIMEOUT_MS) {
   };
 }
 
-function isRetryableError(err) {
+function isTransientNetworkError(err) {
   const msg = String(err?.message || err || '');
-  return /\b(429|502|503|504|520|522|524)\b/.test(msg) || /fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|network/i.test(msg);
+  // 仅对 429/502/503 或断网重试；不对 504/超时重试，避免长提示词在上游已被处理造成双倍扣费
+  return /\b(429|502|503)\b/.test(msg) || /fetch failed|ECONNRESET|EAI_AGAIN/i.test(msg);
+}
+
+function isUnsupportedReasoningField(status, errText) {
+  return status === 400 && /reasoning_effort|unknown field|unrecognized|not supported/i.test(String(errText || ''));
 }
 
 // 非流式：整段返回，按打字机效果吐给前端
-async function chatNonStream(url, headers, body, onDelta, signal) {
+async function chatNonStream(url, headers, body, onDelta, onUsage, signal) {
   const ts = createTimeoutSignal(signal);
   let resp;
   try {
@@ -72,16 +80,20 @@ async function chatNonStream(url, headers, body, onDelta, signal) {
 
   if (!resp.ok) {
     const errText = await resp.text().catch(() => '');
-    throw new Error(`AI 接口返回 ${resp.status}：${errText.slice(0, 500)}`);
+    const err = new Error(`AI 接口返回 ${resp.status}：${errText.slice(0, 500)}`);
+    err.status = resp.status;
+    err.rawBody = errText;
+    throw err;
   }
   const j = await resp.json();
   if (j.error) throw new Error('AI 接口错误：' + JSON.stringify(j.error).slice(0, 500));
+  if (j.usage && onUsage) onUsage(j.usage);
   const ch = j.choices && j.choices[0];
   const raw = (ch && ch.message && (ch.message.content || '')) || '';
   const text = stripThinkTags(raw);
   if (!text) {
     const reason = ch && ch.finish_reason ? `（结束原因: ${ch.finish_reason}）` : '';
-    throw new Error(`AI 返回了空白内容${reason}，请重推或调大最大输出 tokens / 关闭思考后再试。`);
+    throw new Error(`AI 返回了空白内容${reason}，请重推或调大最大输出 tokens 后再试。`);
   }
   for (const chunk of text.match(/[\s\S]{1,24}/g) || []) {
     if (signal?.aborted) throw new Error('已取消推演');
@@ -91,7 +103,7 @@ async function chatNonStream(url, headers, body, onDelta, signal) {
   return text;
 }
 
-// 解析单条 SSE data 行，返回 { piece, error }
+// 解析单条 SSE data 行
 function parseSseDataLine(line) {
   const t = line.trim();
   if (!t.startsWith('data:')) return null;
@@ -103,11 +115,11 @@ function parseSseDataLine(line) {
   }
   const delta = j.choices && j.choices[0] && (j.choices[0].delta || j.choices[0].message);
   const piece = delta && typeof delta.content === 'string' ? delta.content : '';
-  return { piece };
+  return { piece, usage: j.usage || null };
 }
 
 // 流式：解析 SSE（自动跳过 <think>...</think>，确保不输出英文思考碎片）
-async function chatStream(url, headers, body, onDelta, signal) {
+async function chatStream(url, headers, body, onDelta, onUsage, signal) {
   const ts = createTimeoutSignal(signal);
   let resp;
   try {
@@ -119,7 +131,10 @@ async function chatStream(url, headers, body, onDelta, signal) {
     });
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '');
-      throw new Error(`AI 接口返回 ${resp.status}：${errText.slice(0, 500)}`);
+      const err = new Error(`AI 接口返回 ${resp.status}：${errText.slice(0, 500)}`);
+      err.status = resp.status;
+      err.rawBody = errText;
+      throw err;
     }
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
@@ -128,11 +143,9 @@ async function chatStream(url, headers, body, onDelta, signal) {
     let emittedLen = 0;
 
     const flushDelta = () => {
-      // 将目前为止已闭合的思考标签去除；若正处于未闭合 <think> 中，先暂停吐字
       let safe = rawFull.replace(/<think>[\s\S]*?<\/think>/gi, '');
       const openIdx = safe.search(/<think>/i);
       if (openIdx >= 0) safe = safe.slice(0, openIdx);
-      // 避免把拆碎的 "<thi" 标签头提前吐到前端
       const partialTag = safe.match(/<\/?[a-z]*$/i);
       if (partialTag && /^<\/?t(?:h(?:i(?:n(?:k)?)?)?)?$/i.test(partialTag[0])) {
         safe = safe.slice(0, safe.length - partialTag[0].length);
@@ -153,6 +166,7 @@ async function chatStream(url, headers, body, onDelta, signal) {
       }
       if (!parsed) return;
       if (parsed.error) throw new Error('AI 接口错误：' + parsed.error);
+      if (parsed.usage && onUsage) onUsage(parsed.usage);
       if (parsed.piece) {
         rawFull += parsed.piece;
         flushDelta();
@@ -182,8 +196,8 @@ async function chatStream(url, headers, body, onDelta, signal) {
   }
 }
 
-// 流式生成。onDelta(textChunk) 回调增量；resolve 完整文本
-async function streamChat({ settings, messages, onDelta, signal }) {
+// 流式生成。onDelta(textChunk) 回调增量；onUsage(usage) 回调官方返回用量
+async function streamChat({ settings, messages, onDelta, onUsage, signal }) {
   const ai = settings.ai || {};
   if (!ai.apiKey || !ai.baseURL) {
     throw new Error('尚未配置 AI 接口与 API Key，请前往右上角「设置」填写后重试。');
@@ -192,12 +206,11 @@ async function streamChat({ settings, messages, onDelta, signal }) {
   const base = ai.baseURL.replace(/\/+$/, '');
   const url = base.endsWith('/chat/completions') ? base : base + '/chat/completions';
   const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + ai.apiKey };
-  const body = buildBody(ai, messages, true);
 
-  const runOnce = async () => {
-    // 用户关闭流式 → 直接非流式
+  const execute = async (allowReasoningEffort) => {
+    const body = buildBody(ai, messages, true, allowReasoningEffort);
     if (ai.stream === false) {
-      return chatNonStream(url, headers, body, onDelta, signal);
+      return chatNonStream(url, headers, body, onDelta, onUsage, signal);
     }
 
     let emittedAny = false;
@@ -207,30 +220,35 @@ async function streamChat({ settings, messages, onDelta, signal }) {
     };
 
     try {
-      const full = await chatStream(url, headers, body, wrappedDelta, signal);
+      const full = await chatStream(url, headers, body, wrappedDelta, onUsage, signal);
       if (!full.trim()) {
         console.log('[ai] 流式返回为空，自动降级为非流式重试');
-        return chatNonStream(url, headers, body, onDelta, signal);
+        return chatNonStream(url, headers, body, onDelta, onUsage, signal);
       }
       return full;
     } catch (e) {
       if (signal?.aborted) throw e;
-      // 若流式尚未吐出任何有效正文就断开，自动降级非流式重试一次
-      if (!emittedAny) {
+      if (isUnsupportedReasoningField(e.status, e.rawBody)) throw e;
+      if (!emittedAny && !String(e.message || '').includes('超时')) {
         console.log('[ai] 流式失败且未吐出正文，自动降级非流式重试:', e.message);
-        return chatNonStream(url, headers, body, onDelta, signal);
+        return chatNonStream(url, headers, body, onDelta, onUsage, signal);
       }
       throw e;
     }
   };
 
   try {
-    return await runOnce();
+    return await execute(true);
   } catch (e) {
-    if (signal?.aborted || !isRetryableError(e)) throw e;
+    if (signal?.aborted) throw e;
+    // 若中转站不支持 reasoning_effort 参数，自动剥离该字段重发
+    if (isUnsupportedReasoningField(e.status, e.rawBody)) {
+      return execute(false);
+    }
+    if (!isTransientNetworkError(e)) throw e;
     await new Promise((r) => setTimeout(r, 800));
     if (signal?.aborted) throw e;
-    return runOnce();
+    return execute(true);
   }
 }
 

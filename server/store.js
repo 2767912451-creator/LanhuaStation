@@ -327,13 +327,14 @@ function defaultSettings() {
       apiKey: '',
       model: 'gemini-2.5-flash',
       temperature: 0.9,
-      maxTokens: 32768,
+      maxTokens: 8192,
       stream: true,
-      historyTurns: 0,
-      entityMode: 'full',
+      historyTurns: 6,
+      entityMode: 'eco',
+      lowThinking: true,
       allowGuestUse: false, // 管理员可开启：允许未配置 Key 的其他登录玩家使用站点默认 AI 进行推演（绝不回传 Key）
     },
-    sharedProfiles: [], // 管理员可配多个共享 API 方案：[{ id, name, baseURL, apiKey, model, temperature, maxTokens, stream }]
+    sharedProfiles: [], // 管理员可配多个共享 API 方案：[{ id, name, baseURL, apiKey, model, temperature, maxTokens, stream, historyTurns, entityMode, lowThinking, dailyTurnLimit }]
     display: {
       theme: 'dark',
       fontSize: 17,
@@ -342,6 +343,69 @@ function defaultSettings() {
       showBackground: true,
     },
   };
+}
+
+// ---------- 用量与每日共享限额统计 ----------
+function todayKey() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function usageFile() {
+  return path.join(DATA_DIR, 'usage.json');
+}
+
+let usageCache = null;
+function loadUsageMap() {
+  if (usageCache) return usageCache;
+  const obj = readJson(usageFile(), {});
+  usageCache = obj && typeof obj === 'object' ? obj : {};
+  return usageCache;
+}
+
+function getUserUsage(userId) {
+  const all = loadUsageMap();
+  const today = todayKey();
+  const rec = all[userId] || { todayDate: today, todayTurns: 0, todaySharedTurns: 0, todayTokens: 0, totalTokens: 0, lastTurnTokens: 0 };
+  if (rec.todayDate !== today) {
+    return { ...rec, todayDate: today, todayTurns: 0, todaySharedTurns: 0, todayTokens: 0 };
+  }
+  return rec;
+}
+
+function recordUserUsage(userId, tokens, isShared) {
+  if (!userId) return null;
+  const all = loadUsageMap();
+  const today = todayKey();
+  let rec = all[userId] || { todayDate: today, todayTurns: 0, todaySharedTurns: 0, todayTokens: 0, totalTokens: 0, lastTurnTokens: 0 };
+  if (rec.todayDate !== today) {
+    rec = { ...rec, todayDate: today, todayTurns: 0, todaySharedTurns: 0, todayTokens: 0 };
+  }
+  const tk = Math.max(0, Math.round(Number(tokens) || 0));
+  rec.todayTurns += 1;
+  if (isShared) rec.todaySharedTurns += 1;
+  rec.todayTokens += tk;
+  rec.totalTokens = (rec.totalTokens || 0) + tk;
+  rec.lastTurnTokens = tk;
+  rec.updatedAt = Date.now();
+  all[userId] = rec;
+  usageCache = all;
+  writeJson(usageFile(), all);
+  return rec;
+}
+
+function checkSharedQuota(user, effectiveSettings) {
+  if (!user || !effectiveSettings || !effectiveSettings._isSharedAI) return { ok: true };
+  const limit = Number(effectiveSettings._dailyTurnLimit || 0);
+  if (limit <= 0) return { ok: true };
+  const u = getUserUsage(user.id);
+  if (u.todaySharedTurns >= limit) {
+    return {
+      ok: false,
+      msg: `今日共享 AI 额度已达上限（${u.todaySharedTurns}/${limit} 回合），请明天再来或到右上角「设置」填写你自己的 API Key。`,
+    };
+  }
+  return { ok: true };
 }
 
 function getSiteSettings() {
@@ -395,7 +459,10 @@ function getAdminSharedConfig() {
       hasKey: Boolean(site.ai.apiKey),
       ready: Boolean(site.ai.apiKey && site.ai.baseURL),
       temperature: Number(site.ai.temperature ?? 0.9),
-      maxTokens: Number(site.ai.maxTokens || 32768),
+      maxTokens: Number(site.ai.maxTokens || 8192),
+      historyTurns: Number(site.ai.historyTurns ?? 6),
+      entityMode: site.ai.entityMode || 'eco',
+      lowThinking: site.ai.lowThinking !== false,
       stream: site.ai.stream !== false,
       assignedCount: countUsers('site'),
     },
@@ -408,7 +475,11 @@ function getAdminSharedConfig() {
       hasKey: Boolean(p.apiKey),
       ready: Boolean(p.apiKey && p.baseURL),
       temperature: Number(p.temperature ?? 0.9),
-      maxTokens: Number(p.maxTokens || 32768),
+      maxTokens: Number(p.maxTokens || 8192),
+      historyTurns: Number(p.historyTurns ?? 6),
+      entityMode: p.entityMode || 'eco',
+      lowThinking: p.lowThinking !== false,
+      dailyTurnLimit: Number(p.dailyTurnLimit || 0),
       stream: p.stream !== false,
       assignedCount: countUsers(p.id),
     })),
@@ -432,6 +503,7 @@ function saveAdminSharedProfile(data = {}) {
     apiKey = rawKey;
   }
 
+  const validMode = ['eco', 'lite', 'full'].includes(data.entityMode) ? data.entityMode : 'eco';
   const entry = {
     id: existing ? existing.id : id(),
     name,
@@ -439,7 +511,11 @@ function saveAdminSharedProfile(data = {}) {
     apiKey,
     model,
     temperature: Number(data.temperature ?? 0.9),
-    maxTokens: Number(data.maxTokens || 32768),
+    maxTokens: Math.max(512, Number(data.maxTokens || 8192)),
+    historyTurns: Math.max(1, Number(data.historyTurns || 6)),
+    entityMode: validMode,
+    lowThinking: data.lowThinking !== false,
+    dailyTurnLimit: Math.max(0, Number(data.dailyTurnLimit || 0)),
     stream: data.stream !== false,
   };
 
@@ -519,7 +595,14 @@ function getSettings(user) {
   return merged;
 }
 
-// 实际执行推演时解析生效的 AI 配置：若普通用户未填自有 Key 且管理员为其分配了共享 API，则借用对应的站点或独立共享方案
+// 实际执行推演时解析生效的 AI 配置：若普通用户未填自有 Key 且管理员为其分配了共享 API，则借用对应方案，并强制受限于方案控费上限
+function clampMode(userMode, capMode) {
+  const rank = { eco: 0, lite: 1, full: 2 };
+  const cap = capMode || 'eco';
+  const req = userMode || cap;
+  return (rank[req] ?? 1) <= (rank[cap] ?? 1) ? req : cap;
+}
+
 function getEffectiveAISettings(user) {
   const userSet = getSettings(user);
   if (!user || user.role === 'admin') return userSet;
@@ -529,13 +612,23 @@ function getEffectiveAISettings(user) {
   const site = getSiteSettings();
   const shared = getSharedAIForUser(user);
   if (shared) {
+    const pAi = shared.ai;
+    const capHist = Number(pAi.historyTurns || 6);
+    const uHist = Number(userSet.ai.historyTurns ?? capHist);
+    const effectiveHistory = capHist > 0 ? (uHist > 0 ? Math.min(uHist, capHist) : capHist) : uHist;
+    const capTokens = Number(pAi.maxTokens || 8192);
+    const uTokens = Number(userSet.ai.maxTokens || capTokens);
     return {
       ...userSet,
+      _isSharedAI: true,
+      _dailyTurnLimit: Number(pAi.dailyTurnLimit || 0),
       ai: {
         ...site.ai,
-        ...shared.ai,
-        historyTurns: userSet.ai.historyTurns ?? site.ai.historyTurns,
-        entityMode: userSet.ai.entityMode || site.ai.entityMode,
+        ...pAi,
+        historyTurns: effectiveHistory,
+        entityMode: clampMode(userSet.ai.entityMode, pAi.entityMode || 'eco'),
+        maxTokens: Math.min(capTokens, uTokens),
+        lowThinking: pAi.lowThinking !== false,
       },
     };
   }
@@ -639,6 +732,7 @@ function getAdminOverview() {
       }
     }
 
+    const usageRec = getUserUsage(u.id);
     return {
       id: u.id,
       username: u.username,
@@ -648,6 +742,10 @@ function getAdminOverview() {
       sharedAIProfileId: assigned,
       sharedAILabel: sharedLabel,
       sharedAIReady: u.role === 'admin' ? Boolean(getSiteSettings().ai.apiKey && getSiteSettings().ai.baseURL) : Boolean(sharedInfo),
+      todayTurns: usageRec.todayTurns || 0,
+      todayTokens: usageRec.todayTokens || 0,
+      totalTokens: usageRec.totalTokens || 0,
+      lastTurnTokens: usageRec.lastTurnTokens || 0,
       createdAt: u.createdAt,
       lastActiveAt,
       createdScriptCount: createdScripts.length,
@@ -746,6 +844,9 @@ module.exports = {
   saveAdminSharedProfile,
   deleteAdminSharedProfile,
   resolveAdminTestAI,
+  getUserUsage,
+  recordUserUsage,
+  checkSharedQuota,
   saveSettings,
   getAdminOverview,
 };

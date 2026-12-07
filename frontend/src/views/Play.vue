@@ -85,6 +85,9 @@
             <span>第 <b style="color: var(--omni-accent)">{{ displayTurnNum }}</b> / {{ displayTotalTurns }} 回合</span>
             <el-button size="small" round :disabled="streaming || pageIndex >= totalPages - 1" @click="pageIndex++">&gt; 下一页</el-button>
             <div style="flex: 1"></div>
+            <span v-if="!streaming && lastUsage && isLatest" style="font-size: 12px; opacity: 0.7">
+              本回合 {{ lastUsage.estimated ? '约 ' : '' }}{{ (lastUsage.totalTokens / 1000).toFixed(1) }}K tokens
+            </span>
             <span v-if="streaming" style="color: var(--omni-accent)">推演中……</span>
           </div>
         </div>
@@ -319,6 +322,7 @@ const streamingText = ref('');
 const streamingHtml = ref('');
 const syncingState = ref(false);
 const streamingDice = ref([]);
+const lastUsage = ref(null);
 const worldlineDialog = ref(false);
 const gameSettingsDialog = ref(false);
 const savesDialog = ref(false);
@@ -763,10 +767,11 @@ function runTurnStream(turnAction, { isSystem = false, regenerate = false } = {}
       streamingText.value += piece;
       scheduleStreamRender();
     },
-    onDone: (s, stats, parsed, changes, revealed) => {
+    onDone: (s, stats, parsed, changes, revealed, usage) => {
       clearTimeout(streamRenderTimer);
       streamRenderTimer = null;
       pendingAttempt = null;
+      lastUsage.value = usage || null;
       save.value = s;
       mergeRevealed(revealed);
       streaming.value = false;
