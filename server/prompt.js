@@ -101,11 +101,13 @@ function buildSystemPrompt(script, state, diceResults, opts) {
   const groupNames = [...new Set(allEntities(script, state).filter((e) => !e.hidden).map((e) => e.group))];
   const parts = [];
 
-  // 剧本数据协议：解释表格各部分语义与更新义务
+  // 剧本数据协议：解释表格各部分语义与更新义务 + 严格语言与防串设定隔离
   parts.push(
     [
       '=== 剧本数据协议（最高优先级，务必先读懂） ===',
-      '你正在驱动一个结构化剧本推演引擎。下面注入的全部数据来自剧本作者编写的设定表格，你在每一回合都必须读取、遵守并实时维护它们。',
+      `【当前唯一生效剧本】《${script.name || '未命名剧本'}》（剧本ID: ${script.id}｜世界线: ${state.worldlineId}）`,
+      '【严格防串设定铁律】你当前只推演上述唯一剧本与世界线！只能使用本系统提示下方的「世界背景」「实体与属性」「账本」「剧情点」与「图鉴词条」中真实存在的设定，严禁把其他无关作品、通用网文模板、其它剧本的人物/地名/规则（或模型自身记忆中的其他设定）混入本局，也不得将系统协议条文原文照抄作为账本或实体属性值。',
+      '【输出语言铁律（务必严格遵守）】除非剧本自身世界背景明确要求外语对白/专有名词，否则全部剧情正文、角色台词、心理描写，以及末尾 JSON 里的 ledgers、entityUpdates（group/name/attrGroup/attrName/value）、plotPoints、worldline、options 必须 100% 使用自然流畅的【简体中文】输出！严禁输出整段英文、中英夹杂，严禁输出 <think> 等英文思考过程！',
       '',
       '【实体与属性】按"实体组 → 实体 → [属性组]"分级列出（本剧本包含：' + (groupNames.join('、') || '无') + '），组名即含义（角色、地点、组织、物品、世界线、玩家主控面板……以作者命名为准）。',
       '每个属性格式为 `- 属性名: 当前值 〈规则：...〉`，更新时必须使用它所属的【实体组】【实体名】【属性组】【属性名】逐字匹配。实体与属性 = 剧本世界的客观真相，剧情推进时同步修改。',
@@ -201,8 +203,9 @@ function buildSystemPrompt(script, state, diceResults, opts) {
       '  "options": [ "为下一回合提供的可选行动建议，2~4 条，每条一句话" ]',
       '}',
       '```',
-      '3. ledgers 必须给出该账本"完整的最新内容"（不是增量）；entityUpdates 只列发生变化的属性，其中 group/name/attrGroup/attrName 必须逐字复制【实体与属性】中的既有写法，不得自创组名或改名；剧情中新出现的人物/事物可新增行。',
+      '3. ledgers 必须给出该账本"完整的最新内容"（不是增量）；entityUpdates 只列发生变化的属性，其中 group/name/attrGroup/attrName 必须逐字复制【实体与属性】中的既有写法，不得自创或改写成英文组名；剧情中新出现的人物/事物可新增行。',
       '4. json 之后不得再输出任何正文。',
+      '5. 全文正文、对话、账本内容、实体值与 options 均须使用简体中文，严禁输出英文思考或引入其他剧本的设定。',
     ].join('\n')
   );
 
@@ -210,43 +213,108 @@ function buildSystemPrompt(script, state, diceResults, opts) {
 }
 
 // ---------- 回复解析 ----------
+function tryParseJsonLoose(raw) {
+  const candidates = [raw];
+  // 容错：去掉尾随逗号，兼容模型偶尔多写逗号的 JSON
+  candidates.push(raw.replace(/,\s*([}\]])/g, '$1'));
+  for (const s of candidates) {
+    try { return JSON.parse(s); } catch (e) {}
+    const i = s.indexOf('{');
+    const j = s.lastIndexOf('}');
+    if (i >= 0 && j > i) {
+      try { return JSON.parse(s.slice(i, j + 1)); } catch (e2) {}
+    }
+  }
+  return null;
+}
+
 function parseAIResponse(text) {
-  const out = { narrative: text, updates: null };
+  let clean = String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '');
+  const openThink = clean.search(/<think>/i);
+  if (openThink >= 0) {
+    const rest = clean.slice(openThink);
+    const jsonPos = rest.search(/```json\b/i);
+    clean = jsonPos >= 0 ? (clean.slice(0, openThink) + rest.slice(jsonPos)) : clean.slice(0, openThink);
+  }
+  clean = clean.trim();
+
+  const out = { narrative: clean, updates: null };
   const fence = /```(?:json)?\s*([\s\S]*?)```/gi;
   let last = null;
   let m;
-  while ((m = fence.exec(text)) !== null) last = m;
+  while ((m = fence.exec(clean)) !== null) last = m;
   if (last) {
-    let raw = last[1].trim();
-    out.narrative = (text.slice(0, last.index) + text.slice(last.index + last[0].length)).trim();
-    try {
-      out.updates = JSON.parse(raw);
-    } catch (e) {
-      // 容错：截取最外层大括号
-      const s = raw.indexOf('{');
-      const t = raw.lastIndexOf('}');
-      if (s >= 0 && t > s) {
-        try { out.updates = JSON.parse(raw.slice(s, t + 1)); } catch (e2) { out.updates = null; }
-      }
-    }
+    const raw = last[1].trim();
+    out.narrative = (clean.slice(0, last.index) + clean.slice(last.index + last[0].length)).trim();
+    out.updates = tryParseJsonLoose(raw);
     out.narrative = out.narrative.replace(/\n{3,}/g, '\n\n').trim();
   }
   return out;
 }
 
-// ---------- 状态合并（带模糊匹配容错） ----------
+// ---------- 状态合并（带同组优先 + 模糊匹配容错，防止跨组/跨设定污染） ----------
+function stripBrackets(s) {
+  return String(s || '').trim().replace(/^[【\[「『"'《]+|[】\]」』"'》]+$/g, '').trim();
+}
+
 function normName(s) {
   // 去掉括号注释与空白："玩家（玩家主控）" → "玩家"
   return String(s || '').replace(/[（(][^)）]*[)）]/g, '').replace(/\s+/g, '');
 }
 
+const EN_GROUP_FALLBACK = {
+  player: '玩家',
+  protagonist: '玩家',
+  character: '人物',
+  characters: '人物',
+  npc: '人物',
+  npcs: '人物',
+  location: '地点',
+  locations: '地点',
+  place: '地点',
+  item: '物品',
+  items: '物品',
+  faction: '组织',
+  organization: '组织',
+  world: '世界线',
+  worldline: '世界线',
+};
+
+function normalizeGroupName(rawGroup, existingGroups) {
+  const g = stripBrackets(rawGroup);
+  if (!g) return '人物';
+  if (existingGroups.has(g)) return g;
+  const mapped = EN_GROUP_FALLBACK[g.toLowerCase()];
+  if (mapped) {
+    if (mapped === '玩家' && existingGroups.has('玩家主控面板')) return '玩家主控面板';
+    return mapped;
+  }
+  return g;
+}
+
+function resolveCanonicalTitle(rawTitle, knownList) {
+  const t = String(rawTitle || '').trim();
+  if (!t || !knownList.length) return t;
+  if (knownList.includes(t)) return t;
+  const stripped = stripBrackets(t);
+  const hit = knownList.find((k) => stripBrackets(k) === stripped);
+  return hit || t;
+}
+
 function buildLookups(script, state) {
   const exact = new Map(); // "组|名|属性组|属性名" -> entity row
+  const groupNameAttr = new Map(); // "组|名|属性名" -> entity row
+  const byGroupName = new Map(); // "组|名" -> [entity rows]
   const nameAttr = new Map(); // "名|属性名" -> entity row
   const byName = new Map(); // "名" -> [entity rows]
   const normNameMap = new Map(); // 归一化名 -> [entity rows]
+  const existingGroups = new Set();
   for (const e of allEntities(script, state)) {
+    if (e.group) existingGroups.add(e.group);
     exact.set(`${e.group}|${e.name}|${e.attrGroup}|${e.attrName}`, e);
+    if (!groupNameAttr.has(`${e.group}|${e.name}|${e.attrName}`)) groupNameAttr.set(`${e.group}|${e.name}|${e.attrName}`, e);
+    if (!byGroupName.has(`${e.group}|${e.name}`)) byGroupName.set(`${e.group}|${e.name}`, []);
+    byGroupName.get(`${e.group}|${e.name}`).push(e);
     if (!nameAttr.has(`${e.name}|${e.attrName}`)) nameAttr.set(`${e.name}|${e.attrName}`, e);
     if (!byName.has(e.name)) byName.set(e.name, []);
     byName.get(e.name).push(e);
@@ -254,37 +322,57 @@ function buildLookups(script, state) {
     if (!normNameMap.has(nn)) normNameMap.set(nn, []);
     normNameMap.get(nn).push(e);
   }
-  return { exact, nameAttr, byName, normNameMap };
+  return { exact, groupNameAttr, byGroupName, nameAttr, byName, normNameMap, existingGroups };
 }
 
 function resolveEntity(lookups, u) {
-  const group = u.group || '';
-  const name = u.name || '';
-  const attrGroup = u.attrGroup || '';
-  const attrName = u.attrName || '';
+  const group = normalizeGroupName(u.group || '', lookups.existingGroups);
+  const name = String(u.name || '').trim();
+  const attrGroup = String(u.attrGroup || '').trim();
+  const attrName = String(u.attrName || '').trim();
+  const hasExplicitGroup = Boolean(String(u.group || '').trim());
+
   // 1. 完全一致
   let e = lookups.exact.get(`${group}|${name}|${attrGroup}|${attrName}`);
-  if (e) return { row: e, matched: true };
-  // 2. 同名同属性名（组/属性组写法有出入）
-  e = lookups.nameAttr.get(`${name}|${attrName}`);
-  if (e) return { row: e, matched: true };
-  // 3. 名字去括号注释后一致（如"玩家（玩家主控）"→"玩家"），属性名也一致才精确挂载，否则视为新增属性
-  const nn = normName(name);
-  const normList = lookups.normNameMap.get(nn);
-  if (normList && normList.length) {
-    const hit = normList.find((x) => x.attrName === attrName);
-    if (hit) return { row: hit, matched: true };
-    return { row: normList[0], matched: true, appendNewAttr: true };
+  if (e) return { row: e, matched: true, normGroup: group };
+  // 2. 同组同名同属性名（属性组写法略异）
+  if (hasExplicitGroup) {
+    e = lookups.groupNameAttr.get(`${group}|${name}|${attrName}`);
+    if (e) return { row: e, matched: true, normGroup: group };
+    const sameGroupRows = lookups.byGroupName.get(`${group}|${name}`);
+    if (sameGroupRows && sameGroupRows.length) {
+      return { row: sameGroupRows[0], matched: true, appendNewAttr: true, normGroup: group };
+    }
   }
-  // 4. 同名实体：把该属性挂到第一个同名实体上
-  const list = lookups.byName.get(name);
-  if (list && list.length) return { row: list[0], matched: true, appendNewAttr: true };
-  return { row: null, matched: false };
+  // 3. 归一化名字优先匹配同组，其次跨组
+  const nn = normName(name);
+  const normList = lookups.normNameMap.get(nn) || [];
+  if (normList.length) {
+    const scoped = hasExplicitGroup ? normList.filter((x) => x.group === group) : normList;
+    const pool = scoped.length ? scoped : (!hasExplicitGroup ? normList : []);
+    if (pool.length) {
+      const hit = pool.find((x) => x.attrName === attrName);
+      if (hit) return { row: hit, matched: true, normGroup: group };
+      return { row: pool[0], matched: true, appendNewAttr: true, normGroup: group };
+    }
+  }
+  // 4. 若未指定冲突组名，按跨组同名属性回退（保持向后兼容，但不跨有冲突的明确分组）
+  if (!hasExplicitGroup || !lookups.existingGroups.has(group)) {
+    e = lookups.nameAttr.get(`${name}|${attrName}`);
+    if (e) return { row: e, matched: true, normGroup: e.group };
+    const list = lookups.byName.get(name);
+    if (list && list.length) return { row: list[0], matched: true, appendNewAttr: true, normGroup: list[0].group };
+  }
+  return { row: null, matched: false, normGroup: group };
 }
 
 function registerLookupRow(lookups, row) {
   const key = `${row.group}|${row.name}|${row.attrGroup}|${row.attrName}`;
+  if (row.group) lookups.existingGroups.add(row.group);
   lookups.exact.set(key, row);
+  if (!lookups.groupNameAttr.has(`${row.group}|${row.name}|${row.attrName}`)) lookups.groupNameAttr.set(`${row.group}|${row.name}|${row.attrName}`, row);
+  if (!lookups.byGroupName.has(`${row.group}|${row.name}`)) lookups.byGroupName.set(`${row.group}|${row.name}`, []);
+  lookups.byGroupName.get(`${row.group}|${row.name}`).push(row);
   if (!lookups.nameAttr.has(`${row.name}|${row.attrName}`)) lookups.nameAttr.set(`${row.name}|${row.attrName}`, row);
   if (!lookups.byName.has(row.name)) lookups.byName.set(row.name, []);
   lookups.byName.get(row.name).push(row);
@@ -299,9 +387,13 @@ function applyUpdates(script, state, updates) {
   if (!Array.isArray(state.dynamicEntities)) state.dynamicEntities = [];
   const stats = { parsed: true, ledgers: 0, entities: 0, plots: 0, lexicon: 0, changes: [] };
   const lookups = buildLookups(script, state);
+  const stateTitles = (script.states || []).map((s) => s.title);
+  const plotTitles = (script.plotPoints || []).map((p) => p.title);
+  const lexiconTitles = (script.lexicon || []).map((l) => l.title);
 
   if (updates.ledgers && typeof updates.ledgers === 'object') {
-    for (const [k, v] of Object.entries(updates.ledgers)) {
+    for (const [rawK, v] of Object.entries(updates.ledgers)) {
+      const k = resolveCanonicalTitle(rawK, stateTitles);
       const old = state.ledgers[k] ?? '';
       const now = String(v);
       state.ledgers[k] = now;
@@ -315,7 +407,7 @@ function applyUpdates(script, state, updates) {
   if (Array.isArray(updates.entityUpdates)) {
     for (const u of updates.entityUpdates) {
       if (!u || !u.name) continue;
-      const { row, appendNewAttr } = resolveEntity(lookups, u);
+      const { row, appendNewAttr, normGroup } = resolveEntity(lookups, u);
       const now = String(u.value ?? '');
       let key, rec;
       if (row && !appendNewAttr) {
@@ -329,7 +421,7 @@ function applyUpdates(script, state, updates) {
         const newRow = {
           group: row.group,
           name: row.name,
-          isPlayer: row.isPlayer && row.group === (u.group || row.group) ? row.isPlayer : false,
+          isPlayer: row.isPlayer && row.group === (normGroup || row.group) ? row.isPlayer : false,
           hidden: false,
           attrGroup: u.attrGroup || '',
           attrName: u.attrName || '',
@@ -343,12 +435,12 @@ function applyUpdates(script, state, updates) {
       } else {
         // 全新实体：写入当前世界线 dynamicEntities，不修改原剧本模板
         const newRow = {
-          group: u.group || '人物',
-          name: u.name,
+          group: normGroup || '人物',
+          name: String(u.name).trim(),
           isPlayer: false,
           hidden: false,
-          attrGroup: u.attrGroup || '',
-          attrName: u.attrName || '',
+          attrGroup: u.attrGroup || '基础信息',
+          attrName: u.attrName || '状态',
           value: now,
           rule: '由 AI 推演动态创建',
         };
@@ -365,18 +457,20 @@ function applyUpdates(script, state, updates) {
   if (Array.isArray(updates.plotPoints)) {
     for (const p of updates.plotPoints) {
       if (p && p.title) {
-        const old = state.plotStatus[p.title] || '未触发';
+        const title = resolveCanonicalTitle(p.title, plotTitles);
+        const old = state.plotStatus[title] || '未触发';
         const now = String(p.status || '进行中');
         if (now !== old) {
-          stats.changes.push({ kind: 'plot', key: p.title, label: p.title + ' → ' + now, del: now === '失效' || now === '被改变', old, now });
+          stats.changes.push({ kind: 'plot', key: title, label: title + ' → ' + now, del: now === '失效' || now === '被改变', old, now });
         }
-        state.plotStatus[p.title] = now;
+        state.plotStatus[title] = now;
         stats.plots++;
       }
     }
   }
   if (Array.isArray(updates.lexiconUnlock)) {
-    for (const t of updates.lexiconUnlock) {
+    for (const rawT of updates.lexiconUnlock) {
+      const t = resolveCanonicalTitle(rawT, lexiconTitles);
       if (t && !state.lexiconUnlocked.includes(t)) {
         state.lexiconUnlocked.push(t);
         stats.lexicon++;

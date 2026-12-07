@@ -212,9 +212,11 @@ export function renderMarkdown(text) {
   return html;
 }
 
-// 流式输出时隐藏末尾的状态更新 ```json 块，避免界面闪现原始 JSON
+// 流式输出时剥离 <think> 思考过程并隐藏末尾状态更新 ```json 块，避免界面闪现英文思考或原始 JSON
 export function splitStreamingNarrative(raw) {
-  const s = String(raw || '');
+  let s = String(raw || '').replace(/<think>[\s\S]*?<\/think>/gi, '');
+  const openThink = s.search(/<think>/i);
+  if (openThink >= 0) s = s.slice(0, openThink);
   const idx = s.search(/\n?```json\b/i);
   if (idx >= 0) {
     return {

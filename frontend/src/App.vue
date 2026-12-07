@@ -44,7 +44,7 @@
       <el-button v-else size="small" type="primary" round @click="openAuthModal()">登录 / 注册</el-button>
     </header>
 
-    <router-view />
+    <router-view :key="$route.fullPath" />
 
     <!-- 全局登录 / 注册弹窗 -->
     <el-dialog v-model="authState.dialogOpen" :title="authState.mode === 'register' ? '注册账号' : '登录 兰花小站'" width="420px" class="mobile-dialog">

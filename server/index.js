@@ -374,16 +374,45 @@ app.post('/api/scripts/:id/worldlines', auth.requireAuth, (req, res) => {
   res.json({ needGenerate, save: privacy.sanitizeSaveForClient(script, newSave, owner) });
 });
 
+// 防止同一用户在同一剧本上并发推演导致存档串线/互相覆盖
+const activeTurnLocks = new Set();
+
 // SSE 回合推演
 app.post('/api/scripts/:id/turn', auth.requireAuth, express.json({ limit: '2mb' }), async (req, res) => {
-  const { script, save } = loadScriptAndActive(req.params.id, req.user);
+  const lockKey = `${req.user.id}:${req.params.id}`;
+  if (activeTurnLocks.has(lockKey)) {
+    return res.status(409).json({ error: '当前世界线正在推演中，请等待本回合完成后再提交。', code: 'TURN_IN_PROGRESS' });
+  }
+
+  const { script, save: loadedSave } = loadScriptAndActive(req.params.id, req.user);
   const perm = checkPlayPermission(req, res, script);
   if (!perm.ok) return;
   const owner = perm.owner;
-  if (!save) return res.status(400).json({ error: '没有进行中的世界线' });
-  const action = String(req.body.action || '').trim();
-  if (!action) return res.status(400).json({ error: '行动内容不能为空' });
-  const isSystem = Boolean(req.body.isSystem || (save.turns.length === 0 && action.startsWith('（系统指令）')));
+  if (!loadedSave) return res.status(400).json({ error: '没有进行中的世界线' });
+
+  // 在内存副本上推演，确认生成成功后才回写存档；支持安全重推（失败时不破坏原回合）
+  const save = structuredClone(loadedSave);
+  let action = String(req.body.action || '').trim();
+  let isSystem = Boolean(req.body.isSystem);
+  const isRegenerate = Boolean(req.body.regenerate);
+
+  if (isRegenerate) {
+    if (save.turns.length < 2 || save.turns[save.turns.length - 1].role !== 'assistant' || save.turns[save.turns.length - 2].role !== 'user') {
+      return res.status(400).json({ error: '没有可重新推演的回合' });
+    }
+    const lastUserTurn = save.turns[save.turns.length - 2];
+    action = String(lastUserTurn.content || '').trim();
+    isSystem = Boolean(lastUserTurn.isSystem || action.startsWith('（系统指令）'));
+    save.turns.splice(-2, 2);
+    if (save.turns.length >= 1 && save.turns[save.turns.length - 1].stateAfter) {
+      save.state = structuredClone(save.turns[save.turns.length - 1].stateAfter);
+    } else {
+      save.state = initState(script);
+    }
+  } else {
+    if (!action) return res.status(400).json({ error: '行动内容不能为空' });
+    if (save.turns.length === 0 && action.startsWith('（系统指令）')) isSystem = true;
+  }
 
   const settings = store.getEffectiveAISettings(req.user);
   if (!settings.ai || !settings.ai.apiKey || !settings.ai.baseURL) {
@@ -399,6 +428,7 @@ app.post('/api/scripts/:id/turn', auth.requireAuth, express.json({ limit: '2mb' 
   };
   const dice = rollDice(script, opts.diceEnabled);
 
+  activeTurnLocks.add(lockKey);
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
@@ -408,81 +438,113 @@ app.post('/api/scripts/:id/turn', auth.requireAuth, express.json({ limit: '2mb' 
   };
   send({ type: 'dice', dice });
 
+  // 每 15s 发送 SSE 注释心跳，防止思考型模型耗时较长时被反向代理掐断连接
+  const keepalive = setInterval(() => {
+    if (!res.writableEnded) res.write(': keepalive\n\n');
+  }, 15000);
+
   const ac = new AbortController();
+  const cleanupTurn = () => {
+    clearInterval(keepalive);
+    activeTurnLocks.delete(lockKey);
+  };
   res.on('close', () => {
+    cleanupTurn();
     if (!res.writableEnded) ac.abort();
   });
 
-  const systemPrompt = buildSystemPrompt(script, save.state, dice, opts);
-  const historyTurns = Number(settings.ai.historyTurns ?? 0);
-  const recent = (historyTurns > 0 ? save.turns.slice(-historyTurns * 2) : save.turns).map((t) => ({ role: t.role, content: t.content }));
-  const reminder =
-    '\n\n（系统提醒：本剧本开启了结构化状态同步。请先通读系统提示中的"剧本数据协议"，随剧情发生的所有设定变化——实体属性、持续状态账本、剧情点、词条解锁、世界线——都必须在回复末尾的 ```json 块中同步更新，group/name/attrGroup/attrName 须逐字使用实体设定中的既有写法。）';
-  const messages = [
-    { role: 'system', content: systemPrompt },
-    ...recent,
-    { role: 'user', content: action + reminder },
-  ];
-
-  let full = '';
   try {
-    full = await streamChat({
-      settings,
-      messages,
-      onDelta: (piece) => send({ type: 'delta', text: piece }),
-      signal: ac.signal,
-    });
-  } catch (e) {
-    if (ac.signal.aborted) return;
-    send({ type: 'error', message: String(e.message || e) });
-    res.end();
-    return;
-  }
-  if (ac.signal.aborted) return;
+    const systemPrompt = buildSystemPrompt(script, save.state, dice, opts);
+    const historyTurns = Number(settings.ai.historyTurns ?? 0);
+    const recent = (historyTurns > 0 ? save.turns.slice(-historyTurns * 2) : save.turns).map((t) => ({ role: t.role, content: t.content }));
+    // 确保角色交替合法（预设开局第 1 条为 assistant 时补前置 user 指令，防止接口报 400 或忽略系统设定）
+    if (recent.length > 0 && recent[0].role === 'assistant') {
+      recent.unshift({ role: 'user', content: `（系统指令）请严格按照《${script.name}》当前剧本设定输出开局回合。` });
+    }
+    const reminder =
+      `\n\n（系统提醒：当前剧本为《${script.name}》，请务必用简体中文输出；严禁引入无关剧本设定或英文思考；若有设定变化，请在末尾 \`\`\`json 块中逐字匹配实体与账本名称并同步。）`;
+    const messages = [
+      { role: 'system', content: systemPrompt },
+      ...recent,
+      { role: 'user', content: action + reminder },
+    ];
 
-  const { narrative, updates } = parseAIResponse(full);
-  const stats = applyUpdates(script, save.state, updates);
-  save.state.turn = (save.state.turn || 1) + 1;
-
-  const userTurn = { role: 'user', content: action, ts: Date.now(), ...(isSystem ? { isSystem: true } : {}) };
-  const aiTurn = {
-    role: 'assistant',
-    content: narrative,
-    source: isSystem ? 'ai-first' : 'ai',
-    dice,
-    options: Array.isArray(updates?.options) ? updates.options.slice(0, 4) : [],
-    rawUpdates: updates || null,
-    changes: stats.changes || [],
-    ts: Date.now(),
-    stateAfter: structuredClone(save.state),
-  };
-  save.turns.push(userTurn, aiTurn);
-  store.writeActiveSave(script.id, save, req.user);
-
-  // 非作者玩家时过滤掉隐藏实体的变更提示，并下发本回合新解锁的词条/剧情点信息
-  const visibleChanges = owner
-    ? (stats.changes || [])
-    : (stats.changes || []).filter((c) => {
-        if (c.kind === 'entity') {
-          const row = allEntities(script, save.state).find((e) => `${e.group}|${e.name}|${e.attrGroup}|${e.attrName}` === c.key);
-          return !row || !row.hidden;
-        }
-        if (c.kind === 'ledger') {
-          const st = (script.states || []).find((s) => s.title === c.key);
-          return !st || !st.hidden;
-        }
-        return true;
+    let full = '';
+    try {
+      full = await streamChat({
+        settings,
+        messages,
+        onDelta: (piece) => send({ type: 'delta', text: piece }),
+        signal: ac.signal,
       });
+    } catch (e) {
+      if (ac.signal.aborted) return;
+      send({ type: 'error', message: String(e.message || e) });
+      res.end();
+      return;
+    }
+    if (ac.signal.aborted) return;
 
-  send({
-    type: 'done',
-    stats,
-    parsed: !!updates,
-    changes: visibleChanges,
-    save: privacy.sanitizeSaveForClient(script, save, owner),
-    revealed: privacy.revealedForTurn(script, save, owner),
-  });
-  res.end();
+    const { narrative, updates } = parseAIResponse(full);
+    if (!String(narrative || '').trim()) {
+      send({ type: 'error', message: 'AI 未生成有效剧情正文（可能模型返回为空或仅输出思考内容），请点击重试或切换模型。' });
+      res.end();
+      return;
+    }
+
+    // 防止推演期间用户新开/读取了另一条世界线导致串存档
+    const latestActive = store.getActiveSave(script.id, req.user);
+    if (latestActive && latestActive.worldlineId !== save.worldlineId) {
+      send({ type: 'error', message: '检测到世界线已切换，本次旧推演结果已丢弃以防串设定。' });
+      res.end();
+      return;
+    }
+
+    const stats = applyUpdates(script, save.state, updates);
+    save.state.turn = (save.state.turn || 1) + 1;
+
+    const userTurn = { role: 'user', content: action, ts: Date.now(), ...(isSystem ? { isSystem: true } : {}) };
+    const aiTurn = {
+      role: 'assistant',
+      content: narrative,
+      source: isSystem ? 'ai-first' : 'ai',
+      dice,
+      options: Array.isArray(updates?.options) ? updates.options.slice(0, 4) : [],
+      rawUpdates: updates || null,
+      changes: stats.changes || [],
+      ts: Date.now(),
+      stateAfter: structuredClone(save.state),
+    };
+    save.turns.push(userTurn, aiTurn);
+    store.writeActiveSave(script.id, save, req.user);
+
+    // 非作者玩家时过滤掉隐藏实体的变更提示，并下发本回合新解锁的词条/剧情点信息
+    const visibleChanges = owner
+      ? (stats.changes || [])
+      : (stats.changes || []).filter((c) => {
+          if (c.kind === 'entity') {
+            const row = allEntities(script, save.state).find((e) => `${e.group}|${e.name}|${e.attrGroup}|${e.attrName}` === c.key);
+            return !row || !row.hidden;
+          }
+          if (c.kind === 'ledger') {
+            const st = (script.states || []).find((s) => s.title === c.key);
+            return !st || !st.hidden;
+          }
+          return true;
+        });
+
+    send({
+      type: 'done',
+      stats,
+      parsed: !!updates,
+      changes: visibleChanges,
+      save: privacy.sanitizeSaveForClient(script, save, owner),
+      revealed: privacy.revealedForTurn(script, save, owner),
+    });
+    res.end();
+  } finally {
+    cleanupTurn();
+  }
 });
 
 // 重新推演

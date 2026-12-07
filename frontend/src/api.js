@@ -88,6 +88,26 @@ export function streamTurn(scriptId, action, handlers) {
   const ctrl = new AbortController();
   const payload = { action };
   if (handlers.isSystem) payload.isSystem = true;
+  if (handlers.regenerate) payload.regenerate = true;
+  let settled = false;
+
+  const dispatchLine = (line) => {
+    const t = line.trim();
+    if (!t.startsWith('data:')) return;
+    try {
+      const evt = JSON.parse(t.slice(5));
+      if (evt.type === 'delta') handlers.onDelta?.(evt.text);
+      else if (evt.type === 'dice') handlers.onDice?.(evt.dice);
+      else if (evt.type === 'done') {
+        settled = true;
+        handlers.onDone?.(evt.save, evt.stats, evt.parsed, evt.changes, evt.revealed);
+      } else if (evt.type === 'error') {
+        settled = true;
+        handlers.onError?.(evt.message, evt.code || '');
+      }
+    } catch (e) {}
+  };
+
   fetch(`/api/scripts/${scriptId}/turn`, {
     method: 'POST',
     credentials: 'same-origin',
@@ -103,6 +123,7 @@ export function streamTurn(scriptId, action, handlers) {
         msg = j.error || msg;
         code = j.code || '';
       } catch (e) {}
+      settled = true;
       handlers.onError?.(msg, code);
       return;
     }
@@ -113,23 +134,21 @@ export function streamTurn(scriptId, action, handlers) {
       const { done, value } = await reader.read();
       if (done) break;
       buf += decoder.decode(value, { stream: true });
-      const lines = buf.split('\n');
+      const lines = buf.split(/\r?\n/);
       buf = lines.pop() || '';
-      for (const line of lines) {
-        const t = line.trim();
-        if (!t.startsWith('data:')) continue;
-        try {
-          const evt = JSON.parse(t.slice(5));
-          if (evt.type === 'delta') handlers.onDelta?.(evt.text);
-          else if (evt.type === 'dice') handlers.onDice?.(evt.dice);
-          else if (evt.type === 'done') handlers.onDone?.(evt.save, evt.stats, evt.parsed, evt.changes, evt.revealed);
-          else if (evt.type === 'error') handlers.onError?.(evt.message);
-        } catch (e) {}
-      }
+      for (const line of lines) dispatchLine(line);
+    }
+    if (buf.trim()) dispatchLine(buf);
+    if (!settled && !ctrl.signal.aborted) {
+      settled = true;
+      handlers.onError?.('推演连接意外中断（未收到完成信号），请重试或在「设置」中关闭流式输出。', 'STREAM_INTERRUPTED');
     }
     handlers.onEnd?.();
   }).catch((e) => {
-    if (e.name !== 'AbortError') handlers.onError?.(String(e.message || e));
+    if (!settled && e.name !== 'AbortError') {
+      settled = true;
+      handlers.onError?.(String(e.message || e));
+    }
   });
   return ctrl;
 }

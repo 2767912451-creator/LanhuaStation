@@ -113,8 +113,14 @@
           </div>
         </div>
         <div class="input-bar" v-else style="text-align: center; color: var(--omni-text-2); font-size: 13px">
-          {{ streaming ? 'AI 正在推演，请稍候……' : '已回到历史回合（查看模式）。' }}
-          <el-button v-if="!streaming" size="small" round style="margin-left: 10px" @click="pageIndex = Math.max(0, totalPages - 1)">回到最新回合</el-button>
+          <template v-if="streaming">
+            <span>AI 正在推演，请稍候……</span>
+            <el-button size="small" type="danger" plain round style="margin-left: 10px" @click="stopStreaming">⏹ 停止并退回输入</el-button>
+          </template>
+          <template v-else>
+            <span>已回到历史回合（查看模式）。</span>
+            <el-button size="small" round style="margin-left: 10px" @click="pageIndex = Math.max(0, totalPages - 1)">回到最新回合</el-button>
+          </template>
         </div>
       </div>
 
@@ -688,6 +694,12 @@ async function loadAll() {
   }
   newWl.value.diceEnabled = save.value.options?.diceEnabled ?? true;
   pageIndex.value = Math.max(0, totalPages.value - 1);
+  // 恢复未提交的本地草稿（防止误关页面或上次推演失败丢失输入）
+  const draftKey = `wlh_draft_${scriptId}_${save.value.worldlineId || 'default'}`;
+  const savedDraft = localStorage.getItem(draftKey);
+  if (savedDraft && !action.value.trim()) {
+    action.value = savedDraft;
+  }
   displayReady = false;
   Object.assign(display, settingsData.display || {});
   applyTheme(display.theme);
@@ -695,9 +707,18 @@ async function loadAll() {
   displayReady = true;
 }
 
+function saveDraft(val) {
+  if (!save.value) return;
+  const draftKey = `wlh_draft_${scriptId}_${save.value.worldlineId || 'default'}`;
+  if (String(val || '').trim()) localStorage.setItem(draftKey, val);
+  else localStorage.removeItem(draftKey);
+}
+watch(action, saveDraft);
+
 async function startNew() {
   const r = await api.newWorldline(scriptId, newWl.value);
   worldlineDialog.value = false;
+  action.value = '';
   save.value = r.save;
   pageIndex.value = 0;
   changeSummary.value = [];
@@ -707,11 +728,34 @@ async function startNew() {
 }
 
 let ctrl = null;
-function runTurnStream(turnAction, { isSystem = false } = {}) {
+let pendingAttempt = null;
+
+function restoreFailedAction(attempt) {
+  if (!attempt || attempt.isSystem) return;
+  if (attempt.text && !action.value.trim()) {
+    action.value = attempt.text;
+  }
+}
+
+function stopStreaming() {
+  if (!streaming.value) return;
+  ctrl?.abort?.();
+  ctrl = null;
+  streaming.value = false;
+  resetStreamState();
+  const attempt = pendingAttempt;
+  pendingAttempt = null;
+  restoreFailedAction(attempt);
+  ElMessage.info(attempt && !attempt.isSystem ? '已取消推演，您的输入已保留在输入框中。' : '已取消推演');
+}
+
+function runTurnStream(turnAction, { isSystem = false, regenerate = false } = {}) {
   streaming.value = true;
+  pendingAttempt = { text: isSystem ? '' : turnAction, isSystem, regenerate };
   resetStreamState();
   ctrl = streamTurn(scriptId, turnAction, {
     isSystem,
+    regenerate,
     onDice: (d) => {
       streamingDice.value = d || [];
     },
@@ -722,10 +766,12 @@ function runTurnStream(turnAction, { isSystem = false } = {}) {
     onDone: (s, stats, parsed, changes, revealed) => {
       clearTimeout(streamRenderTimer);
       streamRenderTimer = null;
+      pendingAttempt = null;
       save.value = s;
       mergeRevealed(revealed);
       streaming.value = false;
       resetStreamState();
+      if (!isSystem) saveDraft('');
       pageIndex.value = Math.max(0, totalPages.value - 1);
       applyChangeHighlights(changes);
       scrollBottom();
@@ -734,6 +780,9 @@ function runTurnStream(turnAction, { isSystem = false } = {}) {
     onError: async (m, code) => {
       streaming.value = false;
       resetStreamState();
+      const attempt = pendingAttempt;
+      pendingAttempt = null;
+      restoreFailedAction(attempt);
       if (code === 'NO_API_CONFIG' || String(m).includes('尚未配置 AI')) {
         try {
           await ElMessageBox.confirm(m, '需要先配置 AI 接口', {
@@ -747,7 +796,8 @@ function runTurnStream(turnAction, { isSystem = false } = {}) {
           if (act === 'cancel') router.push('/guide');
         }
       } else {
-        ElMessage.error(m);
+        const suffix = attempt && !attempt.isSystem && attempt.text ? '（已将您的输入放回输入框）' : '';
+        ElMessage.error(m + suffix);
       }
     },
   });
@@ -785,17 +835,17 @@ async function undo() {
 }
 
 async function regenerate() {
-  try {
-    const r = await api.regenerate(scriptId);
-    if (save.value && save.value.turns.length >= 2) {
-      save.value.turns.splice(-2, 2);
-    }
-    pageIndex.value = Math.max(0, totalPages.value - 1);
-    runTurnStream(r.action, { isSystem: r.isSystem });
-  } catch (e) {
-    ElMessage.error(e.message);
-    streaming.value = false;
+  if (streaming.value) return;
+  const turns = save.value?.turns;
+  if (!turns || turns.length < 2 || turns[turns.length - 1].role !== 'assistant' || turns[turns.length - 2].role !== 'user') {
+    ElMessage.warning('没有可重新推演的回合');
+    return;
   }
+  const lastUserTurn = turns[turns.length - 2];
+  const lastText = String(lastUserTurn.content || '').trim();
+  const isSys = Boolean(lastUserTurn.isSystem || lastText.startsWith('（系统指令）'));
+  // 不提前破坏现有存档：由后端携带 regenerate:true 推演成功后才替换最后一回合
+  runTurnStream(lastText, { isSystem: isSys, regenerate: true });
 }
 
 async function doSaveWorldline() {

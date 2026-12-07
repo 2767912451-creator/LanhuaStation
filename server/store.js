@@ -148,11 +148,14 @@ function summary(s) {
 function getScript(scriptId) {
   const sid = safeId(scriptId);
   if (!sid) return null;
-  if (scriptCache.has(sid)) return scriptCache.get(sid);
+  if (scriptCache.has(sid)) return structuredClone(scriptCache.get(sid));
   const f = scriptFile(sid);
   const s = f ? readJson(f, null) : null;
-  if (s) scriptCache.set(sid, s);
-  return s;
+  if (s) {
+    scriptCache.set(sid, s);
+    return structuredClone(s);
+  }
+  return null;
 }
 
 function saveScript(script) {
@@ -160,7 +163,7 @@ function saveScript(script) {
   if (!f) throw new Error('非法剧本 ID');
   script.updatedAt = Date.now();
   writeJson(f, script);
-  scriptCache.set(script.id, script);
+  scriptCache.set(script.id, structuredClone(script));
   summaryListCache = null;
   return summary(script);
 }
