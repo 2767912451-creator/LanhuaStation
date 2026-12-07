@@ -79,8 +79,13 @@ export const api = {
 
   // 管理员后台
   getAdminOverview: () => req('/api/admin/overview'),
-  setUserSharedAI: (userId, allowSharedAI) =>
-    req(`/api/admin/users/${userId}/shared-ai`, { method: 'PATCH', body: JSON.stringify({ allowSharedAI }) }),
+  setUserSharedAI: (userId, arg) => {
+    const body = typeof arg === 'object' ? arg : { allowSharedAI: !!arg };
+    return req(`/api/admin/users/${userId}/shared-ai`, { method: 'PATCH', body: JSON.stringify(body) });
+  },
+  saveSharedAIProfile: (data) => req('/api/admin/shared-ai/profiles', { method: 'POST', body: JSON.stringify(data) }),
+  deleteSharedAIProfile: (pid) => req(`/api/admin/shared-ai/profiles/${pid}`, { method: 'DELETE' }),
+  testSharedAI: (data) => req('/api/admin/shared-ai/test', { method: 'POST', body: JSON.stringify(data || {}) }),
 };
 
 // 回合推演走 SSE 流

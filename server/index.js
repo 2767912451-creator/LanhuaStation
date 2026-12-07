@@ -634,14 +634,15 @@ app.delete('/api/scripts/:id/saves/:file', auth.requireAuth, (req, res) => {
 // ---------- 设置（按用户隔离） ----------
 app.get('/api/settings', (req, res) => {
   const s = store.getSettings(req.user);
-  const site = store.getSiteSettings();
+  const shared = store.getSharedAIForUser(req.user);
   const hasApiConfigured = Boolean(s.ai && s.ai.apiKey && s.ai.baseURL);
-  const siteAiAvailable = Boolean(req.user && req.user.allowSharedAI && site.ai && site.ai.apiKey && site.ai.baseURL);
+  const siteAiAvailable = Boolean(shared);
   res.json({
     ...s,
     ai: { ...s.ai, mode: 'api', apiKey: s.ai.apiKey ? '***' : '' },
     hasApiConfigured,
     siteAiAvailable,
+    sharedAiLabel: shared ? shared.label : '',
     isAdmin: Boolean(req.user && req.user.role === 'admin'),
   });
 });
@@ -653,27 +654,66 @@ app.post('/api/settings', auth.requireAuth, (req, res) => {
     if (patch.ai.apiKey === '***') delete patch.ai.apiKey;
   }
   const merged = store.saveSettings(patch, req.user);
-  const site = store.getSiteSettings();
+  const shared = store.getSharedAIForUser(req.user);
   const hasApiConfigured = Boolean(merged.ai && merged.ai.apiKey && merged.ai.baseURL);
-  const siteAiAvailable = Boolean(req.user && req.user.allowSharedAI && site.ai && site.ai.apiKey && site.ai.baseURL);
+  const siteAiAvailable = Boolean(shared);
   res.json({
     ...merged,
     ai: { ...merged.ai, mode: 'api', apiKey: merged.ai.apiKey ? '***' : '' },
     hasApiConfigured,
     siteAiAvailable,
+    sharedAiLabel: shared ? shared.label : '',
     isAdmin: req.user.role === 'admin',
   });
 });
 
-// ---------- 管理员后台（严格仅 admin 可访问，绝不包含用户 API Key 等信息） ----------
+// ---------- 管理员后台（严格仅 admin 可访问，绝不包含用户个人 API Key 等信息） ----------
 app.get('/api/admin/overview', auth.requireAuth, auth.requireAdmin, (req, res) => {
   res.json(store.getAdminOverview());
 });
 
 app.patch('/api/admin/users/:id/shared-ai', auth.requireAuth, auth.requireAdmin, (req, res) => {
-  const updated = store.setUserSharedAI(req.params.id, Boolean(req.body && req.body.allowSharedAI));
-  if (!updated) return res.status(404).json({ error: '用户不存在' });
-  res.json({ ok: true, user: auth.publicUser(updated) });
+  const body = req.body || {};
+  const arg = body.profileId !== undefined ? body : Boolean(body.allowSharedAI);
+  const updated = store.setUserSharedAI(req.params.id, arg);
+  if (!updated) return res.status(404).json({ error: '用户或指定共享方案不存在' });
+  res.json({
+    ok: true,
+    user: {
+      ...auth.publicUser(updated),
+      sharedAIProfileId: store.getUserSharedAssignment(updated),
+    },
+    sharedConfig: store.getAdminSharedConfig(),
+  });
+});
+
+app.post('/api/admin/shared-ai/profiles', auth.requireAuth, auth.requireAdmin, (req, res) => {
+  try {
+    const sharedConfig = store.saveAdminSharedProfile(req.body || {});
+    res.json({ ok: true, sharedConfig });
+  } catch (e) {
+    res.status(400).json({ error: String(e.message || e) });
+  }
+});
+
+app.delete('/api/admin/shared-ai/profiles/:pid', auth.requireAuth, auth.requireAdmin, (req, res) => {
+  store.deleteAdminSharedProfile(req.params.pid);
+  res.json({ ok: true, overview: store.getAdminOverview() });
+});
+
+app.post('/api/admin/shared-ai/test', auth.requireAuth, auth.requireAdmin, async (req, res) => {
+  const settings = store.resolveAdminTestAI(req.body || {});
+  try {
+    let reply = '';
+    await streamChat({
+      settings,
+      messages: [{ role: 'user', content: '请只回复两个汉字：连通' }],
+      onDelta: (t) => (reply += t),
+    });
+    res.json({ ok: true, reply: reply.slice(0, 50) });
+  } catch (e) {
+    res.json({ ok: false, error: String(e.message || e) });
+  }
 });
 
 // AI 连接测试

@@ -14,6 +14,7 @@ export const appSettings = reactive({
   loaded: false,
   hasApiConfigured: false,
   siteAiAvailable: false,
+  sharedAiLabel: '',
   isAdmin: false,
   ai: {
     mode: 'api',
@@ -72,6 +73,7 @@ export async function loadAppSettings(force = false) {
   Object.assign(appSettings.display, s.display || {});
   appSettings.hasApiConfigured = !!s.hasApiConfigured;
   appSettings.siteAiAvailable = !!s.siteAiAvailable;
+  appSettings.sharedAiLabel = s.sharedAiLabel || '';
   appSettings.isAdmin = !!s.isAdmin;
   appSettings.loaded = true;
   applyTheme(appSettings.display.theme);

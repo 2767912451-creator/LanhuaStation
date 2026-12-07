@@ -6,7 +6,7 @@
           👑 兰花小站 · 管理员后台
         </h1>
         <div style="color: var(--omni-text-2); font-size: 13px; margin-top: 4px">
-          仅展示用户注册信息、创作统计与游玩世界线记录（严格隔离并隐藏所有用户的个人 API 配置）
+          可统一管理站点共享 API 方案并按玩家分别指派；严格隐藏所有用户的个人 API 配置
         </div>
       </div>
       <el-button type="primary" plain :loading="refreshing" @click="load(true)">⟳ 刷新数据</el-button>
@@ -35,11 +35,75 @@
       </div>
     </div>
 
+    <!-- 🌐 共享 API 方案管理（支持多方案独立配置，按用户指派不同 API） -->
+    <div class="omni-card" style="padding: 18px 20px; margin-bottom: 20px" v-if="overview?.sharedConfig">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px">
+        <div>
+          <h2 style="margin: 0; font-size: 17px">🌐 共享 API 方案库（每个玩家可单独分配不同 API）</h2>
+          <div style="font-size: 12.5px; color: var(--omni-text-2); margin-top: 4px">
+            你可以配置多个不同的模型 / API Key 方案（例如自用主力 Key、公益共享 Key、不同中转站），再在下方用户表中为每人独立指定使用哪一个。
+          </div>
+        </div>
+        <el-button type="primary" size="small" @click="openProfileDialog(null)">＋ 新增共享 API 方案</el-button>
+      </div>
+
+      <div class="shared-grid">
+        <!-- 站点默认 AI（跟随管理员设置） -->
+        <div class="shared-card is-default">
+          <div class="shared-card-top">
+            <div>
+              <div class="shared-name">⭐ {{ overview.sharedConfig.siteDefault.name }}</div>
+              <div class="shared-badges">
+                <span class="s-badge" :class="overview.sharedConfig.siteDefault.ready ? 'ok' : 'warn'">
+                  {{ overview.sharedConfig.siteDefault.ready ? '✓ 已配置可用' : '⚠ 未填 Key' }}
+                </span>
+                <span class="s-badge">已分配 {{ overview.sharedConfig.siteDefault.assignedCount }} 人</span>
+              </div>
+            </div>
+          </div>
+          <div class="shared-meta">
+            <div><b>模型：</b>{{ overview.sharedConfig.siteDefault.model || '—' }}</div>
+            <div class="ellipsis" :title="overview.sharedConfig.siteDefault.baseURL"><b>接口：</b>{{ overview.sharedConfig.siteDefault.baseURL || '—' }}</div>
+            <div><b>Key：</b>{{ overview.sharedConfig.siteDefault.keyMask || '（未填写）' }} · {{ overview.sharedConfig.siteDefault.stream ? '流式' : '非流式' }}</div>
+          </div>
+          <div class="shared-actions">
+            <el-button size="small" :loading="testingId === 'site'" @click="testProfile('site')">测试连通</el-button>
+            <el-button size="small" plain @click="$router.push('/settings')">去「设置」修改</el-button>
+          </div>
+        </div>
+
+        <!-- 管理员自定义的独立共享 API 方案 -->
+        <div v-for="p in overview.sharedConfig.profiles" :key="p.id" class="shared-card">
+          <div class="shared-card-top">
+            <div>
+              <div class="shared-name">🔑 {{ p.name }}</div>
+              <div class="shared-badges">
+                <span class="s-badge" :class="p.ready ? 'ok' : 'warn'">
+                  {{ p.ready ? '✓ 已配置可用' : '⚠ 未填 Key' }}
+                </span>
+                <span class="s-badge">已分配 {{ p.assignedCount }} 人</span>
+              </div>
+            </div>
+          </div>
+          <div class="shared-meta">
+            <div><b>模型：</b>{{ p.model || '—' }}</div>
+            <div class="ellipsis" :title="p.baseURL"><b>接口：</b>{{ p.baseURL || '—' }}</div>
+            <div><b>Key：</b>{{ p.keyMask || '（未填写）' }} · {{ p.stream ? '流式' : '非流式' }} · 温度 {{ p.temperature }}</div>
+          </div>
+          <div class="shared-actions">
+            <el-button size="small" :loading="testingId === p.id" @click="testProfile(p.id)">测试</el-button>
+            <el-button size="small" plain @click="openProfileDialog(p)">编辑</el-button>
+            <el-button size="small" type="danger" plain @click="removeProfile(p)">删除</el-button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- 用户注册与游玩信息 -->
     <div class="omni-card" style="padding: 18px 20px; margin-bottom: 20px" v-if="overview">
       <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px">
-        <h2 style="margin: 0; font-size: 17px">注册用户与游玩详情（点击左侧 ▶ 展开该用户的剧本与存档明细）</h2>
-        <span style="font-size: 12.5px; color: var(--omni-text-2)">打开「共享AI」开关后，该用户无需自己填 Key 即可使用你的站点 AI 推演</span>
+        <h2 style="margin: 0; font-size: 17px">注册用户与共享 API 指派（点击左侧 ▶ 展开该用户的剧本与存档明细）</h2>
+        <span style="font-size: 12.5px; color: var(--omni-text-2)">每位玩家可在下表「共享 API 分配」下拉框单独指定方案（若玩家自己填了个人 Key，优先用他自己的）</span>
       </div>
       <el-table :data="overview.users" size="small" border style="width: 100%">
         <el-table-column type="expand">
@@ -77,36 +141,55 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="username" label="用户名" min-width="115" />
-        <el-table-column prop="displayName" label="昵称" min-width="115" />
-        <el-table-column label="身份" width="85">
+        <el-table-column prop="username" label="用户名" min-width="105" />
+        <el-table-column prop="displayName" label="昵称" min-width="105" />
+        <el-table-column label="身份" width="78">
           <template #default="{ row }">
             <span v-if="row.role === 'admin'" class="role-chip">管理员</span>
             <span v-else style="color: var(--omni-text-2)">玩家</span>
           </template>
         </el-table-column>
-        <el-table-column label="共享AI权限" width="120">
+        <el-table-column label="共享 API 分配" min-width="230">
           <template #default="{ row }">
-            <span v-if="row.role === 'admin'" class="owner-badge">站点默认</span>
-            <el-switch
-              v-else
-              v-model="row.allowSharedAI"
-              :loading="!!row._toggling"
-              size="small"
-              active-text="开"
-              inactive-text="关"
-              @change="(val) => toggleSharedAI(row, val)"
-            />
+            <template v-if="row.role === 'admin'">
+              <span class="owner-badge">站点默认 AI（{{ overview.sharedConfig?.siteDefault?.model || '设置页配置' }}）</span>
+            </template>
+            <div v-else style="display: flex; align-items: center; gap: 6px">
+              <el-select
+                :model-value="row.sharedAIProfileId || 'none'"
+                size="small"
+                style="flex: 1; min-width: 155px"
+                :disabled="!!row._toggling"
+                @change="(val) => assignSharedAI(row, val)"
+              >
+                <el-option label="⛔ 关闭共享（需自填Key）" value="none" />
+                <el-option
+                  :label="`⭐ 站点默认 AI (${overview.sharedConfig?.siteDefault?.model || '未配'})`"
+                  value="site"
+                />
+                <el-option
+                  v-for="p in overview.sharedConfig?.profiles || []"
+                  :key="p.id"
+                  :label="`🔑 ${p.name}${p.model ? ' (' + p.model + ')' : ''}`"
+                  :value="p.id"
+                />
+              </el-select>
+              <span
+                v-if="(row.sharedAIProfileId || 'none') !== 'none'"
+                :title="row.sharedAIReady ? '当前分配的 API 已就绪' : '该方案尚未配置有效 Key 或 baseURL'"
+                :style="{ fontSize: '12px', color: row.sharedAIReady ? '#67c23a' : '#e6a23c', fontWeight: 700 }"
+              >{{ row.sharedAIReady ? '✓' : '⚠' }}</span>
+            </div>
           </template>
         </el-table-column>
-        <el-table-column prop="createdScriptCount" label="自建剧本" width="80" />
-        <el-table-column prop="playedScriptCount" label="玩过剧本" width="80" />
-        <el-table-column prop="totalTurns" label="总回合" width="75" />
-        <el-table-column prop="totalSnapshots" label="快照" width="65" />
-        <el-table-column label="注册时间" width="160">
+        <el-table-column prop="createdScriptCount" label="自建" width="60" />
+        <el-table-column prop="playedScriptCount" label="玩过" width="60" />
+        <el-table-column prop="totalTurns" label="回合" width="65" />
+        <el-table-column prop="totalSnapshots" label="快照" width="60" />
+        <el-table-column label="注册时间" width="152">
           <template #default="{ row }">{{ fmtTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column label="最近活跃" width="160">
+        <el-table-column label="最近活跃" width="152">
           <template #default="{ row }">{{ fmtTime(row.lastActiveAt) }}</template>
         </el-table-column>
       </el-table>
@@ -133,13 +216,53 @@
         </el-table-column>
       </el-table>
     </div>
+
+    <!-- 新增 / 编辑共享 API 方案弹窗 -->
+    <el-dialog v-model="profileDialog" :title="profileForm.id ? '编辑共享 API 方案' : '新增共享 API 方案'" width="520px" class="mobile-dialog">
+      <el-form label-position="top">
+        <el-form-item label="方案名称（仅管理员后台与受权玩家可见方案名）">
+          <el-input v-model="profileForm.name" placeholder="例如：DeepSeek 公益号 / 朋友专属 Gemini" />
+        </el-form-item>
+        <el-form-item label="接口地址 baseURL（OpenAI 兼容协议）">
+          <el-input v-model="profileForm.baseURL" placeholder="https://api.deepseek.com 或 https://generativelanguage.googleapis.com/v1beta/openai" />
+        </el-form-item>
+        <el-form-item :label="profileForm.id && profileForm.hasKey ? 'API Key（留空则保留原密钥）' : 'API Key'">
+          <el-input v-model="profileForm.apiKey" type="password" show-password :placeholder="profileForm.id && profileForm.hasKey ? '留空表示继续使用原密钥；输入新 Key 将覆盖' : 'sk-...'" />
+        </el-form-item>
+        <el-form-item label="模型名">
+          <el-input v-model="profileForm.model" placeholder="deepseek-chat / gemini-2.5-flash / ..." />
+        </el-form-item>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px">
+          <el-form-item label="温度">
+            <el-input-number v-model="profileForm.temperature" :min="0" :max="2" :step="0.1" style="width: 100%" />
+          </el-form-item>
+          <el-form-item label="最大输出 tokens">
+            <el-input-number v-model="profileForm.maxTokens" :min="512" :max="65536" :step="1024" style="width: 100%" />
+          </el-form-item>
+        </div>
+        <el-form-item label="流式输出">
+          <el-radio-group v-model="profileForm.stream">
+            <el-radio-button :value="true">开启</el-radio-button>
+            <el-radio-button :value="false">关闭</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+      </el-form>
+      <div v-if="formTestResult" :style="{ color: formTestResult.ok ? '#67c23a' : 'var(--omni-danger)', fontSize: '13px', marginBottom: '8px' }">
+        {{ formTestResult.ok ? '✓ 连通成功：' + formTestResult.reply : '✗ ' + formTestResult.error }}
+      </div>
+      <template #footer>
+        <el-button :loading="formTesting" @click="testFormProfile">测试连通</el-button>
+        <el-button @click="profileDialog = false">取消</el-button>
+        <el-button type="primary" :loading="savingProfile" @click="saveProfile">保存方案</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue';
+import { onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api';
 import { authState, refreshAuth } from '../state';
 
@@ -147,19 +270,123 @@ const router = useRouter();
 const loaded = ref(false);
 const refreshing = ref(false);
 const overview = ref(null);
+const testingId = ref('');
+
+const profileDialog = ref(false);
+const savingProfile = ref(false);
+const formTesting = ref(false);
+const formTestResult = ref(null);
+const profileForm = reactive({
+  id: '',
+  name: '',
+  baseURL: '',
+  apiKey: '',
+  hasKey: false,
+  model: '',
+  temperature: 0.9,
+  maxTokens: 32768,
+  stream: true,
+});
 
 function fmtTime(ts) {
   if (!ts) return '—';
   return new Date(ts).toLocaleString('zh-CN');
 }
 
-async function toggleSharedAI(row, val) {
+function openProfileDialog(p) {
+  formTestResult.value = null;
+  if (p) {
+    profileForm.id = p.id;
+    profileForm.name = p.name;
+    profileForm.baseURL = p.baseURL;
+    profileForm.apiKey = '';
+    profileForm.hasKey = !!p.hasKey;
+    profileForm.model = p.model;
+    profileForm.temperature = Number(p.temperature ?? 0.9);
+    profileForm.maxTokens = Number(p.maxTokens || 32768);
+    profileForm.stream = p.stream !== false;
+  } else {
+    profileForm.id = '';
+    profileForm.name = '';
+    profileForm.baseURL = 'https://api.deepseek.com';
+    profileForm.apiKey = '';
+    profileForm.hasKey = false;
+    profileForm.model = 'deepseek-chat';
+    profileForm.temperature = 0.9;
+    profileForm.maxTokens = 32768;
+    profileForm.stream = true;
+  }
+  profileDialog.value = true;
+}
+
+async function saveProfile() {
+  savingProfile.value = true;
+  try {
+    const r = await api.saveSharedAIProfile({ ...profileForm });
+    if (overview.value) overview.value.sharedConfig = r.sharedConfig;
+    await load(true);
+    profileDialog.value = false;
+    ElMessage.success('共享 API 方案已保存');
+  } catch (e) {
+    ElMessage.error(e.message || '保存失败');
+  } finally {
+    savingProfile.value = false;
+  }
+}
+
+async function removeProfile(p) {
+  try {
+    await ElMessageBox.confirm(`确认删除共享方案「${p.name}」吗？当前绑定此方案的玩家将自动关闭共享权限。`, '删除方案', { type: 'warning' });
+    const r = await api.deleteSharedAIProfile(p.id);
+    if (r.overview) overview.value = r.overview;
+    ElMessage.success('已删除方案');
+  } catch (e) {
+    if (e !== 'cancel' && e?.message) ElMessage.error(e.message);
+  }
+}
+
+async function testProfile(pid) {
+  testingId.value = pid;
+  try {
+    const r = await api.testSharedAI({ profileId: pid });
+    if (r.ok) ElMessage.success('连通成功：' + r.reply);
+    else ElMessage.error('连通失败：' + r.error);
+  } catch (e) {
+    ElMessage.error(e.message || '测试失败');
+  } finally {
+    testingId.value = '';
+  }
+}
+
+async function testFormProfile() {
+  formTesting.value = true;
+  formTestResult.value = null;
+  try {
+    formTestResult.value = await api.testSharedAI({
+      profileId: profileForm.id,
+      ai: { ...profileForm },
+    });
+  } catch (e) {
+    formTestResult.value = { ok: false, error: e.message };
+  } finally {
+    formTesting.value = false;
+  }
+}
+
+async function assignSharedAI(row, profileId) {
+  const prev = row.sharedAIProfileId;
   row._toggling = true;
   try {
-    await api.setUserSharedAI(row.id, val);
-    ElMessage.success(val ? `已向 ${row.displayName} 开放共享 AI` : `已关闭 ${row.displayName} 的共享 AI`);
+    await api.setUserSharedAI(row.id, { profileId });
+    await load(true);
+    if (profileId === 'none') ElMessage.success(`已关闭 ${row.displayName} 的共享 AI`);
+    else if (profileId === 'site') ElMessage.success(`已为 ${row.displayName} 分配：站点默认 AI`);
+    else {
+      const sp = overview.value?.sharedConfig?.profiles?.find((x) => x.id === profileId);
+      ElMessage.success(`已为 ${row.displayName} 分配：${sp ? sp.name : '自定义方案'}`);
+    }
   } catch (e) {
-    row.allowSharedAI = !val;
+    row.sharedAIProfileId = prev;
     ElMessage.error(e.message || '操作失败');
   } finally {
     row._toggling = false;
@@ -187,3 +414,65 @@ async function load(isRefresh = false) {
 
 onMounted(() => load(false));
 </script>
+
+<style scoped>
+.shared-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 12px;
+}
+.shared-card {
+  background: var(--omni-bg-2, rgba(255, 255, 255, 0.03));
+  border: 1px solid var(--omni-border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.shared-card.is-default {
+  border-color: rgba(232, 162, 59, 0.45);
+}
+.shared-name {
+  font-weight: 700;
+  font-size: 14px;
+  margin-bottom: 6px;
+}
+.shared-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.s-badge {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--omni-border);
+  color: var(--omni-text-2);
+}
+.s-badge.ok {
+  border-color: rgba(103, 194, 58, 0.45);
+  color: #67c23a;
+}
+.s-badge.warn {
+  border-color: rgba(230, 162, 60, 0.5);
+  color: #e6a23c;
+}
+.shared-meta {
+  font-size: 12.5px;
+  color: var(--omni-text-2);
+  line-height: 1.6;
+}
+.ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shared-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: auto;
+  padding-top: 4px;
+}
+</style>

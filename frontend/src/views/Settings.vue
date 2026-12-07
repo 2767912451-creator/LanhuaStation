@@ -18,7 +18,7 @@
     </div>
 
     <div v-else-if="siteAiAvailable" class="omni-card" style="padding: 14px 18px; margin-bottom: 18px; border-color: rgba(232, 162, 59, 0.45); font-size: 13px; color: var(--omni-text-2)">
-      ✨ 管理员已为你开通<b>共享 AI 权限</b>，无需填写 Key 即可直接游玩；如果想用自己的模型或独立额度，请在下方填入并保存。
+      ✨ 管理员已为你分配<b>共享 AI 权限</b>（当前使用：<b>{{ sharedAiLabel || '站点默认 AI' }}</b>），无需填写 Key 即可直接游玩；如果想改用自己的模型或独立额度，请在下方填入并保存。
     </div>
 
     <div v-else class="omni-card" style="padding: 14px 18px; margin-bottom: 18px; border-color: rgba(232, 162, 59, 0.55); background: rgba(232, 162, 59, 0.08); font-size: 13px; color: var(--omni-text)">
@@ -124,6 +124,7 @@ const testing = ref(false);
 const testResult = ref(null);
 const hasApiConfigured = ref(false);
 const siteAiAvailable = ref(false);
+const sharedAiLabel = ref('');
 const isAdmin = ref(false);
 const ai = reactive({ mode: 'api', baseURL: '', apiKey: '', model: '', temperature: 0.9, maxTokens: 32768, stream: true, historyTurns: 0, entityMode: 'full', allowGuestUse: false });
 const display = reactive({ theme: 'dark', fontSize: 17, fontFamily: 'system', lineHeight: 'normal', showBackground: true });
@@ -135,6 +136,7 @@ async function load() {
   Object.assign(display, s.display || {});
   hasApiConfigured.value = !!s.hasApiConfigured;
   siteAiAvailable.value = !!s.siteAiAvailable;
+  sharedAiLabel.value = s.sharedAiLabel || '';
   isAdmin.value = !!s.isAdmin;
   loaded.value = true;
 }
@@ -166,9 +168,11 @@ async function save() {
     Object.assign(appSettings.display, saved.display || {});
     appSettings.hasApiConfigured = !!saved.hasApiConfigured;
     appSettings.siteAiAvailable = !!saved.siteAiAvailable;
+    appSettings.sharedAiLabel = saved.sharedAiLabel || '';
     appSettings.loaded = true;
     hasApiConfigured.value = !!saved.hasApiConfigured;
     siteAiAvailable.value = !!saved.siteAiAvailable;
+    sharedAiLabel.value = saved.sharedAiLabel || '';
     applyTheme(display.theme);
     applyDisplayVars(display);
     ElMessage.success('已保存');

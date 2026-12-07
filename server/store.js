@@ -89,13 +89,44 @@ function createUser({ username, displayName, passwordHash, role }) {
   return user;
 }
 
-function setUserSharedAI(userId, allow) {
+function maskApiKey(k) {
+  const s = String(k || '').trim();
+  if (!s) return '';
+  if (s.length <= 8) return s.slice(0, 2) + '••••';
+  return s.slice(0, 4) + '••••' + s.slice(-4);
+}
+
+function getUserSharedAssignment(user) {
+  if (!user || !user.allowSharedAI) return 'none';
+  return user.sharedAIProfileId || 'site';
+}
+
+function setUserSharedAI(userId, opts) {
   const uid = safeId(userId);
   if (!uid) return null;
   const users = loadUsers();
   const user = users.find((u) => u.id === uid);
   if (!user) return null;
-  user.allowSharedAI = !!allow;
+
+  if (typeof opts === 'boolean') {
+    user.allowSharedAI = opts;
+    user.sharedAIProfileId = opts ? (user.sharedAIProfileId && user.sharedAIProfileId !== 'none' ? user.sharedAIProfileId : 'site') : '';
+  } else {
+    const pid = String((opts && opts.profileId) || '').trim();
+    if (!pid || pid === 'none' || opts?.allowSharedAI === false) {
+      user.allowSharedAI = false;
+      user.sharedAIProfileId = '';
+    } else if (pid === 'site') {
+      user.allowSharedAI = true;
+      user.sharedAIProfileId = 'site';
+    } else {
+      const site = getSiteSettings();
+      const exists = (site.sharedProfiles || []).some((p) => p.id === pid);
+      if (!exists) return null;
+      user.allowSharedAI = true;
+      user.sharedAIProfileId = pid;
+    }
+  }
   saveUsers(users);
   return user;
 }
@@ -302,6 +333,7 @@ function defaultSettings() {
       entityMode: 'full',
       allowGuestUse: false, // 管理员可开启：允许未配置 Key 的其他登录玩家使用站点默认 AI 进行推演（绝不回传 Key）
     },
+    sharedProfiles: [], // 管理员可配多个共享 API 方案：[{ id, name, baseURL, apiKey, model, temperature, maxTokens, stream }]
     display: {
       theme: 'dark',
       fontSize: 17,
@@ -320,6 +352,7 @@ function getSiteSettings() {
       ...defaultSettings(),
       ...s,
       ai: { ...defaultSettings().ai, ...(s.ai || {}) },
+      sharedProfiles: Array.isArray(s.sharedProfiles) ? s.sharedProfiles : [],
       display: { ...defaultSettings().display, ...(s.display || {}) },
     };
     return siteSettingsCache;
@@ -328,6 +361,143 @@ function getSiteSettings() {
   writeJson(settingsFile(), d);
   siteSettingsCache = d;
   return d;
+}
+
+// 解析该普通用户当前被分配的有效共享 API（不暴露给未授权用户，也不泄 Key）
+function getSharedAIForUser(user) {
+  const assigned = getUserSharedAssignment(user);
+  if (assigned === 'none') return null;
+  const site = getSiteSettings();
+  if (assigned === 'site') {
+    if (site.ai && site.ai.apiKey && site.ai.baseURL) {
+      return { profileId: 'site', label: '站点默认 AI（管理员设置）', ai: site.ai };
+    }
+    return null;
+  }
+  const profile = (site.sharedProfiles || []).find((p) => p.id === assigned);
+  if (profile && profile.apiKey && profile.baseURL) {
+    return { profileId: profile.id, label: profile.name || profile.model || '共享方案', ai: profile };
+  }
+  return null;
+}
+
+function getAdminSharedConfig() {
+  const site = getSiteSettings();
+  const users = loadUsers();
+  const countUsers = (pid) => users.filter((u) => u.role !== 'admin' && getUserSharedAssignment(u) === pid).length;
+  return {
+    siteDefault: {
+      id: 'site',
+      name: '站点默认 AI（管理员「设置」页）',
+      baseURL: site.ai.baseURL || '',
+      model: site.ai.model || '',
+      keyMask: maskApiKey(site.ai.apiKey),
+      hasKey: Boolean(site.ai.apiKey),
+      ready: Boolean(site.ai.apiKey && site.ai.baseURL),
+      temperature: Number(site.ai.temperature ?? 0.9),
+      maxTokens: Number(site.ai.maxTokens || 32768),
+      stream: site.ai.stream !== false,
+      assignedCount: countUsers('site'),
+    },
+    profiles: (site.sharedProfiles || []).map((p) => ({
+      id: p.id,
+      name: p.name || '未命名方案',
+      baseURL: p.baseURL || '',
+      model: p.model || '',
+      keyMask: maskApiKey(p.apiKey),
+      hasKey: Boolean(p.apiKey),
+      ready: Boolean(p.apiKey && p.baseURL),
+      temperature: Number(p.temperature ?? 0.9),
+      maxTokens: Number(p.maxTokens || 32768),
+      stream: p.stream !== false,
+      assignedCount: countUsers(p.id),
+    })),
+  };
+}
+
+function saveAdminSharedProfile(data = {}) {
+  const cur = getSiteSettings();
+  const profiles = Array.isArray(cur.sharedProfiles) ? cur.sharedProfiles.map((p) => ({ ...p })) : [];
+  const pid = safeId(data.id) || '';
+  const name = String(data.name || '').trim().slice(0, 40);
+  const baseURL = String(data.baseURL || '').trim();
+  const model = String(data.model || '').trim();
+  if (!name) throw new Error('请填写共享 API 方案名称');
+  if (!baseURL) throw new Error('请填写接口地址 baseURL');
+
+  const existing = pid ? profiles.find((p) => p.id === pid) : null;
+  let apiKey = existing ? existing.apiKey : '';
+  const rawKey = String(data.apiKey || '').trim();
+  if (rawKey && rawKey !== '***' && !rawKey.includes('••••')) {
+    apiKey = rawKey;
+  }
+
+  const entry = {
+    id: existing ? existing.id : id(),
+    name,
+    baseURL,
+    apiKey,
+    model,
+    temperature: Number(data.temperature ?? 0.9),
+    maxTokens: Number(data.maxTokens || 32768),
+    stream: data.stream !== false,
+  };
+
+  if (existing) {
+    const idx = profiles.findIndex((p) => p.id === existing.id);
+    profiles[idx] = entry;
+  } else {
+    profiles.push(entry);
+  }
+  const merged = { ...cur, sharedProfiles: profiles };
+  writeJson(settingsFile(), merged);
+  siteSettingsCache = merged;
+  return getAdminSharedConfig();
+}
+
+function deleteAdminSharedProfile(profileId) {
+  const pid = safeId(profileId);
+  if (!pid) return getAdminSharedConfig();
+  const cur = getSiteSettings();
+  const profiles = (cur.sharedProfiles || []).filter((p) => p.id !== pid);
+  const merged = { ...cur, sharedProfiles: profiles };
+  writeJson(settingsFile(), merged);
+  siteSettingsCache = merged;
+
+  // 清除使用该方案的玩家授权，防止回退到管理员私人默认 Key
+  const users = loadUsers();
+  let changed = false;
+  for (const u of users) {
+    if (u.sharedAIProfileId === pid) {
+      u.allowSharedAI = false;
+      u.sharedAIProfileId = '';
+      changed = true;
+    }
+  }
+  if (changed) saveUsers(users);
+  return getAdminSharedConfig();
+}
+
+function resolveAdminTestAI(body = {}) {
+  const site = getSiteSettings();
+  const pid = String(body.profileId || '').trim();
+  if (pid === 'site') return { ai: { ...site.ai } };
+  const existing = pid ? (site.sharedProfiles || []).find((p) => p.id === pid) : null;
+  const patch = body.ai || body;
+  const rawKey = String(patch.apiKey || '').trim();
+  const apiKey = rawKey && rawKey !== '***' && !rawKey.includes('••••')
+    ? rawKey
+    : (existing ? existing.apiKey : '');
+  return {
+    ai: {
+      baseURL: String(patch.baseURL || (existing && existing.baseURL) || '').trim(),
+      apiKey,
+      model: String(patch.model || (existing && existing.model) || '').trim(),
+      temperature: Number(patch.temperature ?? (existing && existing.temperature) ?? 0.9),
+      maxTokens: Number(patch.maxTokens || (existing && existing.maxTokens) || 32768),
+      stream: patch.stream !== undefined ? patch.stream !== false : (existing ? existing.stream !== false : true),
+    },
+  };
 }
 
 function getSettings(user) {
@@ -349,7 +519,7 @@ function getSettings(user) {
   return merged;
 }
 
-// 实际执行推演时解析生效的 AI 配置：若普通用户未填自有 Key 且管理员单独为其开放了共享 AI 权限，则借用站点默认 AI
+// 实际执行推演时解析生效的 AI 配置：若普通用户未填自有 Key 且管理员为其分配了共享 API，则借用对应的站点或独立共享方案
 function getEffectiveAISettings(user) {
   const userSet = getSettings(user);
   if (!user || user.role === 'admin') return userSet;
@@ -357,8 +527,17 @@ function getEffectiveAISettings(user) {
     return userSet;
   }
   const site = getSiteSettings();
-  if (user.allowSharedAI && site.ai && site.ai.apiKey && site.ai.baseURL) {
-    return { ...userSet, ai: { ...site.ai, historyTurns: userSet.ai.historyTurns ?? site.ai.historyTurns, entityMode: userSet.ai.entityMode || site.ai.entityMode } };
+  const shared = getSharedAIForUser(user);
+  if (shared) {
+    return {
+      ...userSet,
+      ai: {
+        ...site.ai,
+        ...shared.ai,
+        historyTurns: userSet.ai.historyTurns ?? site.ai.historyTurns,
+        entityMode: userSet.ai.entityMode || site.ai.entityMode,
+      },
+    };
   }
   return userSet;
 }
@@ -448,12 +627,27 @@ function getAdminOverview() {
 
     playedScripts.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 
+    const assigned = getUserSharedAssignment(u);
+    const sharedInfo = u.role === 'admin' ? null : getSharedAIForUser(u);
+    let sharedLabel = '未开启';
+    if (u.role === 'admin') sharedLabel = '站点默认';
+    else if (assigned !== 'none') {
+      if (assigned === 'site') sharedLabel = '站点默认 AI';
+      else {
+        const sp = (getSiteSettings().sharedProfiles || []).find((x) => x.id === assigned);
+        sharedLabel = sp ? sp.name : '方案已删除';
+      }
+    }
+
     return {
       id: u.id,
       username: u.username,
       displayName: u.displayName || u.username,
       role: u.role || 'user',
       allowSharedAI: !!u.allowSharedAI,
+      sharedAIProfileId: assigned,
+      sharedAILabel: sharedLabel,
+      sharedAIReady: u.role === 'admin' ? Boolean(getSiteSettings().ai.apiKey && getSiteSettings().ai.baseURL) : Boolean(sharedInfo),
       createdAt: u.createdAt,
       lastActiveAt,
       createdScriptCount: createdScripts.length,
@@ -477,6 +671,7 @@ function getAdminOverview() {
       totalSnapshots,
       totalPlayedTurns,
     },
+    sharedConfig: getAdminSharedConfig(),
     users: userRows,
     scripts: scripts.map((s) => ({
       id: s.id,
@@ -545,6 +740,12 @@ module.exports = {
   getSiteSettings,
   getSettings,
   getEffectiveAISettings,
+  getSharedAIForUser,
+  getUserSharedAssignment,
+  getAdminSharedConfig,
+  saveAdminSharedProfile,
+  deleteAdminSharedProfile,
+  resolveAdminTestAI,
   saveSettings,
   getAdminOverview,
 };
