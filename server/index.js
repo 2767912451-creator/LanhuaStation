@@ -414,7 +414,7 @@ app.post('/api/scripts/:id/turn', auth.requireAuth, express.json({ limit: '2mb' 
     if (save.turns.length === 0 && action.startsWith('（系统指令）')) isSystem = true;
   }
 
-  const settings = store.getEffectiveAISettings(req.user);
+  const settings = store.getEffectiveAISettings(req.user, req.body.aiProfileKey);
   if (!settings.ai || !settings.ai.apiKey || !settings.ai.baseURL) {
     return res.status(400).json({
       error: '尚未配置 AI 接口与 API Key，请前往右上角「设置」填写你自己的 API 后再开始推演。',
@@ -650,20 +650,36 @@ app.delete('/api/scripts/:id/saves/:file', auth.requireAuth, (req, res) => {
   res.json({ ok: true });
 });
 
-// ---------- 设置（按用户隔离） ----------
-app.get('/api/settings', (req, res) => {
-  const s = store.getSettings(req.user);
+// ---------- 设置（按用户隔离，支持个人多 API 方案随时切换） ----------
+function sanitizeSettingsResponse(req, s) {
   const shared = store.getSharedAIForUser(req.user);
-  const hasApiConfigured = Boolean(s.ai && s.ai.apiKey && s.ai.baseURL);
-  const siteAiAvailable = Boolean(shared);
-  res.json({
+  const sharedList = req.user ? store.getSharedAIsForUser(req.user) : [];
+  const personalProfiles = (s.aiProfiles || []).map((p) => ({
+    ...p,
+    keyMask: store.maskApiKey(p.apiKey),
+    hasKey: Boolean(p.apiKey),
+    ready: Boolean(p.apiKey && p.baseURL),
+    apiKey: p.apiKey ? '***' : '',
+  }));
+  const avail = store.getAvailableModelsForUser(req.user);
+  const hasApiConfigured = personalProfiles.some((p) => p.ready) || Boolean(s.ai && s.ai.apiKey && s.ai.baseURL);
+  const siteAiAvailable = sharedList.length > 0;
+  return {
     ...s,
     ai: { ...s.ai, mode: 'api', apiKey: s.ai.apiKey ? '***' : '' },
+    aiProfiles: personalProfiles,
+    activeAiKey: avail.activeAiKey,
+    availableModels: avail.models,
     hasApiConfigured,
     siteAiAvailable,
-    sharedAiLabel: shared ? shared.label : '',
+    sharedAiLabel: sharedList.map((x) => x.label).join('、') || (shared ? shared.label : ''),
     isAdmin: Boolean(req.user && req.user.role === 'admin'),
-  });
+  };
+}
+
+app.get('/api/settings', (req, res) => {
+  const s = store.getSettings(req.user);
+  res.json(sanitizeSettingsResponse(req, s));
 });
 
 app.post('/api/settings', auth.requireAuth, (req, res) => {
@@ -673,17 +689,30 @@ app.post('/api/settings', auth.requireAuth, (req, res) => {
     if (patch.ai.apiKey === '***') delete patch.ai.apiKey;
   }
   const merged = store.saveSettings(patch, req.user);
-  const shared = store.getSharedAIForUser(req.user);
-  const hasApiConfigured = Boolean(merged.ai && merged.ai.apiKey && merged.ai.baseURL);
-  const siteAiAvailable = Boolean(shared);
-  res.json({
-    ...merged,
-    ai: { ...merged.ai, mode: 'api', apiKey: merged.ai.apiKey ? '***' : '' },
-    hasApiConfigured,
-    siteAiAvailable,
-    sharedAiLabel: shared ? shared.label : '',
-    isAdmin: req.user.role === 'admin',
-  });
+  res.json(sanitizeSettingsResponse(req, merged));
+});
+
+app.post('/api/settings/profiles', auth.requireAuth, (req, res) => {
+  try {
+    const merged = store.saveUserPersonalProfile(req.user, req.body || {});
+    res.json(sanitizeSettingsResponse(req, merged));
+  } catch (e) {
+    res.status(400).json({ error: String(e.message || e) });
+  }
+});
+
+app.delete('/api/settings/profiles/:pid', auth.requireAuth, (req, res) => {
+  const merged = store.deleteUserPersonalProfile(req.user, req.params.pid);
+  res.json(sanitizeSettingsResponse(req, merged));
+});
+
+app.post('/api/settings/select-model', auth.requireAuth, (req, res) => {
+  try {
+    const merged = store.selectUserActiveModel(req.user, String(req.body?.key || ''));
+    res.json(sanitizeSettingsResponse(req, merged));
+  } catch (e) {
+    res.status(400).json({ error: String(e.message || e) });
+  }
 });
 
 // ---------- 管理员后台（严格仅 admin 可访问，绝不包含用户个人 API Key 等信息） ----------
@@ -693,13 +722,14 @@ app.get('/api/admin/overview', auth.requireAuth, auth.requireAdmin, (req, res) =
 
 app.patch('/api/admin/users/:id/shared-ai', auth.requireAuth, auth.requireAdmin, (req, res) => {
   const body = req.body || {};
-  const arg = body.profileId !== undefined ? body : Boolean(body.allowSharedAI);
+  const arg = (body.profileIds !== undefined || body.profileId !== undefined) ? body : Boolean(body.allowSharedAI);
   const updated = store.setUserSharedAI(req.params.id, arg);
   if (!updated) return res.status(404).json({ error: '用户或指定共享方案不存在' });
   res.json({
     ok: true,
     user: {
       ...auth.publicUser(updated),
+      sharedProfileIds: store.getUserSharedProfileIds(updated),
       sharedAIProfileId: store.getUserSharedAssignment(updated),
     },
     sharedConfig: store.getAdminSharedConfig(),
@@ -737,14 +767,7 @@ app.post('/api/admin/shared-ai/test', auth.requireAuth, auth.requireAdmin, async
 
 // AI 连接测试
 app.post('/api/settings/test-ai', auth.requireAuth, async (req, res) => {
-  const settings = structuredClone(store.getSettings(req.user));
-  if (req.body && req.body.ai) {
-    if (req.body.ai.apiKey && req.body.ai.apiKey !== '***') {
-      settings.ai = { ...settings.ai, ...req.body.ai, apiKey: req.body.ai.apiKey };
-    } else {
-      settings.ai = { ...settings.ai, ...req.body.ai, apiKey: settings.ai.apiKey };
-    }
-  }
+  const settings = store.resolveUserTestAI(req.user, req.body || {});
   try {
     let reply = '';
     await streamChat({

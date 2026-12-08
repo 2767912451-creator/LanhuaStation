@@ -110,6 +110,27 @@
             </el-dropdown>
             <el-button size="small" round :disabled="!canUndo" @click="undo">↩ 回退</el-button>
             <el-button size="small" round :disabled="!canRegenerate" @click="regenerate">⟳ 重推</el-button>
+            <el-select
+              v-if="availableModels.length > 0"
+              v-model="selectedAiKey"
+              size="small"
+              style="width: 195px"
+              placeholder="选择推演模型"
+              @change="onModelChange"
+            >
+              <el-option
+                v-for="m in availableModels"
+                :key="m.key"
+                :label="`🤖 ${m.label}`"
+                :value="m.key"
+              >
+                <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px">
+                  <span>{{ m.label }}</span>
+                  <span style="font-size: 11.5px; opacity: 0.7">{{ m.model }}</span>
+                </div>
+              </el-option>
+            </el-select>
+            <el-button v-else size="small" type="warning" plain round @click="$router.push('/settings')">⚙ 去配 API</el-button>
             <div style="flex: 1"></div>
             <span class="hide-mobile" style="font-size: 12px; color: #77777e">Ctrl+Enter发送</span>
             <el-button type="primary" round :disabled="!action.trim()" @click="submitAction(action)">提交</el-button>
@@ -323,6 +344,8 @@ const streamingHtml = ref('');
 const syncingState = ref(false);
 const streamingDice = ref([]);
 const lastUsage = ref(null);
+const selectedAiKey = ref('');
+const availableModels = computed(() => appSettings.availableModels || []);
 const worldlineDialog = ref(false);
 const gameSettingsDialog = ref(false);
 const savesDialog = ref(false);
@@ -705,6 +728,7 @@ async function loadAll() {
     action.value = savedDraft;
   }
   displayReady = false;
+  selectedAiKey.value = settingsData.activeAiKey || (settingsData.availableModels?.[0]?.key || '');
   Object.assign(display, settingsData.display || {});
   applyTheme(display.theme);
   applyDisplayVars(display);
@@ -760,6 +784,7 @@ function runTurnStream(turnAction, { isSystem = false, regenerate = false } = {}
   ctrl = streamTurn(scriptId, turnAction, {
     isSystem,
     regenerate,
+    aiProfileKey: selectedAiKey.value || '',
     onDice: (d) => {
       streamingDice.value = d || [];
     },
@@ -888,6 +913,17 @@ function gotoDetail() {
 
 function onPreset(content) {
   submitAction(content);
+}
+
+async function onModelChange(key) {
+  try {
+    const saved = await api.selectModel(key);
+    appSettings.activeAiKey = saved.activeAiKey || key;
+    const hit = availableModels.value.find((m) => m.key === key);
+    ElMessage.success(`已切换推演模型为：${hit ? hit.label : key}`);
+  } catch (e) {
+    ElMessage.error(e.message || '切换模型失败');
+  }
 }
 
 onMounted(async () => {

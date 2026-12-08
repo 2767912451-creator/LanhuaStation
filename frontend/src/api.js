@@ -72,9 +72,12 @@ export const api = {
   undo: (id) => req(`/api/scripts/${id}/undo`, { method: 'POST', body: '{}' }),
   regenerate: (id) => req(`/api/scripts/${id}/regenerate`, { method: 'POST', body: '{}' }),
 
-  // 设置
+  // 设置与多 API 方案切换
   getSettings: () => req('/api/settings'),
   saveSettings: (data) => req('/api/settings', { method: 'POST', body: JSON.stringify(data) }),
+  savePersonalProfile: (data) => req('/api/settings/profiles', { method: 'POST', body: JSON.stringify(data) }),
+  deletePersonalProfile: (pid) => req(`/api/settings/profiles/${pid}`, { method: 'DELETE' }),
+  selectModel: (key) => req('/api/settings/select-model', { method: 'POST', body: JSON.stringify({ key }) }),
   testAI: (data) => req('/api/settings/test-ai', { method: 'POST', body: JSON.stringify(data || {}) }),
 
   // 管理员后台
@@ -94,6 +97,7 @@ export function streamTurn(scriptId, action, handlers) {
   const payload = { action };
   if (handlers.isSystem) payload.isSystem = true;
   if (handlers.regenerate) payload.regenerate = true;
+  if (handlers.aiProfileKey) payload.aiProfileKey = handlers.aiProfileKey;
   let settled = false;
 
   const dispatchLine = (line) => {

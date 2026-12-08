@@ -6,7 +6,7 @@
           👑 兰花小站 · 管理员后台
         </h1>
         <div style="color: var(--omni-text-2); font-size: 13px; margin-top: 4px">
-          可统一管理站点共享 API 方案并按玩家分别指派；严格隐藏所有用户的个人 API 配置
+          可创建多个独立共享 API，分别给不同玩家开启 1 个或多个（你在「设置」里的个人 API 仅归自己使用，不再默认分享）
         </div>
       </div>
       <el-button type="primary" plain :loading="refreshing" @click="load(true)">⟳ 刷新数据</el-button>
@@ -35,55 +35,23 @@
       </div>
     </div>
 
-    <!-- 🌐 共享 API 方案管理（支持多方案独立配置，按用户指派不同 API） -->
+    <!-- 🌐 共享 API 方案管理（完全独立于管理员个人设置，按玩家多选开启） -->
     <div class="omni-card" style="padding: 18px 20px; margin-bottom: 20px" v-if="overview?.sharedConfig">
-      <div
-        v-if="siteDefaultHighCost"
-        style="margin-bottom: 14px; padding: 12px 14px; border-radius: 10px; border: 1px solid rgba(230, 162, 60, 0.7); background: rgba(230, 162, 60, 0.12); display: flex; align-items: center; gap: 12px; flex-wrap: wrap"
-      >
-        <div style="flex: 1; font-size: 13px; line-height: 1.6">
-          <b>⚠ 检测到站点默认 AI 仍为高耗配置</b>（{{ overview.sharedConfig.siteDefault.entityMode }} 模式 / 历史保留 {{ overview.sharedConfig.siteDefault.historyTurns || '不限(0)' }} 轮 / 输出上限 {{ overview.sharedConfig.siteDefault.maxTokens }}），大型剧本推到 30 回合单次可达 10 万+ Token。
-        </div>
-        <el-button size="small" type="warning" round :loading="applyingEco" @click="applySiteEco">⚡ 一键切为省流控费（≤2毛/回合）</el-button>
-      </div>
-
       <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px">
         <div>
-          <h2 style="margin: 0; font-size: 17px">🌐 共享 API 方案库（每个玩家可单独分配不同 API）</h2>
+          <h2 style="margin: 0; font-size: 17px">🌐 共享 API 库（创建多个方案，给不同人分别开启）</h2>
           <div style="font-size: 12.5px; color: var(--omni-text-2); margin-top: 4px">
-            你可以配置多个不同的模型 / API Key 方案（例如自用主力 Key、公益共享 Key、不同中转站），再在下方用户表中为每人独立指定使用哪一个。
+            你可以创建任意多个共享 API（如 DeepSeek 公益、Gemini 2.5、中转备用），然后在下表为每位玩家单独勾选开启哪 1 个或多个（玩家游玩时也可随时切换）。
           </div>
         </div>
         <el-button type="primary" size="small" @click="openProfileDialog(null)">＋ 新增共享 API 方案</el-button>
       </div>
 
-      <div class="shared-grid">
-        <!-- 站点默认 AI（跟随管理员设置） -->
-        <div class="shared-card is-default">
-          <div class="shared-card-top">
-            <div>
-              <div class="shared-name">⭐ {{ overview.sharedConfig.siteDefault.name }}</div>
-              <div class="shared-badges">
-                <span class="s-badge" :class="overview.sharedConfig.siteDefault.ready ? 'ok' : 'warn'">
-                  {{ overview.sharedConfig.siteDefault.ready ? '✓ 已配置可用' : '⚠ 未填 Key' }}
-                </span>
-                <span class="s-badge">已分配 {{ overview.sharedConfig.siteDefault.assignedCount }} 人</span>
-              </div>
-            </div>
-          </div>
-          <div class="shared-meta">
-            <div><b>模型：</b>{{ overview.sharedConfig.siteDefault.model || '—' }}</div>
-            <div class="ellipsis" :title="overview.sharedConfig.siteDefault.baseURL"><b>接口：</b>{{ overview.sharedConfig.siteDefault.baseURL || '—' }}</div>
-            <div><b>Key：</b>{{ overview.sharedConfig.siteDefault.keyMask || '（未填写）' }} · {{ overview.sharedConfig.siteDefault.stream ? '流式' : '非流式' }}</div>
-            <div><b>控费：</b>{{ modeLabel(overview.sharedConfig.siteDefault.entityMode) }} · 历史 {{ overview.sharedConfig.siteDefault.historyTurns || '不限' }} 轮 · 上限 {{ overview.sharedConfig.siteDefault.maxTokens }} · {{ overview.sharedConfig.siteDefault.lowThinking ? '低思考' : '全思考' }}</div>
-          </div>
-          <div class="shared-actions">
-            <el-button size="small" :loading="testingId === 'site'" @click="testProfile('site')">测试连通</el-button>
-            <el-button size="small" plain @click="$router.push('/settings')">去「设置」修改</el-button>
-          </div>
-        </div>
+      <div v-if="overview.sharedConfig.profiles.length === 0" style="padding: 20px; text-align: center; color: var(--omni-text-2); border: 1px dashed var(--omni-border); border-radius: 10px; font-size: 13px">
+        尚未创建独立的共享 API 方案。点击右上角「＋ 新增共享 API 方案」创建一个，即可在下表按玩家指派（不会默认占用你在「设置」里自用的个人 API）。
+      </div>
 
-        <!-- 管理员自定义的独立共享 API 方案 -->
+      <div v-else class="shared-grid">
         <div v-for="p in overview.sharedConfig.profiles" :key="p.id" class="shared-card">
           <div class="shared-card-top">
             <div>
@@ -92,7 +60,7 @@
                 <span class="s-badge" :class="p.ready ? 'ok' : 'warn'">
                   {{ p.ready ? '✓ 已配置可用' : '⚠ 未填 Key' }}
                 </span>
-                <span class="s-badge">已分配 {{ p.assignedCount }} 人</span>
+                <span class="s-badge">已开启 {{ p.assignedCount }} 人</span>
               </div>
             </div>
           </div>
@@ -100,7 +68,7 @@
             <div><b>模型：</b>{{ p.model || '—' }}</div>
             <div class="ellipsis" :title="p.baseURL"><b>接口：</b>{{ p.baseURL || '—' }}</div>
             <div><b>Key：</b>{{ p.keyMask || '（未填写）' }} · {{ p.stream ? '流式' : '非流式' }} · 温度 {{ p.temperature }}</div>
-            <div><b>控费：</b>{{ modeLabel(p.entityMode) }} · 历史 {{ p.historyTurns }} 轮 · 上限 {{ p.maxTokens }} · {{ p.lowThinking ? '低思考' : '全思考' }} · {{ p.dailyTurnLimit > 0 ? `日限 ${p.dailyTurnLimit} 轮` : '不限日轮' }}</div>
+            <div><b>策略：</b>{{ modeLabel(p.entityMode) }} · 历史 {{ p.historyTurns }} 轮 · 上限 {{ p.maxTokens }} · {{ p.lowThinking ? '低思考' : '全思考' }} · {{ p.dailyTurnLimit > 0 ? `日限 ${p.dailyTurnLimit} 轮` : '不限轮数' }}</div>
           </div>
           <div class="shared-actions">
             <el-button size="small" :loading="testingId === p.id" @click="testProfile(p.id)">测试</el-button>
@@ -109,13 +77,17 @@
           </div>
         </div>
       </div>
+
+      <div v-if="overview.sharedConfig.legacySiteAssignedCount > 0" style="margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: rgba(230, 162, 60, 0.12); border: 1px solid rgba(230, 162, 60, 0.45); font-size: 12.5px">
+        💡 当前还有 <b>{{ overview.sharedConfig.legacySiteAssignedCount }}</b> 位玩家仍沿用旧版「(旧)站点默认 AI」（即你个人设置里的 Key）。建议新建独立共享方案后，在下表为对应玩家切换过去。
+      </div>
     </div>
 
     <!-- 用户注册与游玩信息 -->
     <div class="omni-card" style="padding: 18px 20px; margin-bottom: 20px" v-if="overview">
       <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px">
-        <h2 style="margin: 0; font-size: 17px">注册用户与共享 API 指派（点击左侧 ▶ 展开该用户的剧本与存档明细）</h2>
-        <span style="font-size: 12.5px; color: var(--omni-text-2)">每位玩家可在下表「共享 API 分配」下拉框单独指定方案（若玩家自己填了个人 Key，优先用他自己的）</span>
+        <h2 style="margin: 0; font-size: 17px">注册用户与共享 API 开启（可多选，点击左侧 ▶ 展开存档明细）</h2>
+        <span style="font-size: 12.5px; color: var(--omni-text-2)">每位玩家可在下表多选开放多个不同共享 API；玩家也可以自己去「设置」配置多套个人 API</span>
       </div>
       <el-table :data="overview.users" size="small" border style="width: 100%">
         <el-table-column type="expand">
@@ -161,48 +133,49 @@
             <span v-else style="color: var(--omni-text-2)">玩家</span>
           </template>
         </el-table-column>
-        <el-table-column label="共享 API 分配" min-width="230">
+        <el-table-column label="开启的共享 API（可多选不同模型）" min-width="250">
           <template #default="{ row }">
             <template v-if="row.role === 'admin'">
-              <span class="owner-badge">站点默认 AI（{{ overview.sharedConfig?.siteDefault?.model || '设置页配置' }}）</span>
+              <span class="owner-badge">自用个人库 + 全部共享池可用</span>
             </template>
             <div v-else style="display: flex; align-items: center; gap: 6px">
               <el-select
-                :model-value="row.sharedAIProfileId || 'none'"
+                :model-value="row.sharedProfileIds || []"
+                multiple
+                collapse-tags
+                collapse-tags-tooltip
+                clearable
                 size="small"
-                style="flex: 1; min-width: 155px"
+                placeholder="未开启（玩家自填 Key）"
+                style="flex: 1; min-width: 175px"
                 :disabled="!!row._toggling"
-                @change="(val) => assignSharedAI(row, val)"
+                @change="(vals) => assignSharedAIs(row, vals)"
               >
-                <el-option label="⛔ 关闭共享（需自填Key）" value="none" />
                 <el-option
-                  :label="`⭐ 站点默认 AI (${overview.sharedConfig?.siteDefault?.model || '未配'})`"
+                  v-if="(row.sharedProfileIds || []).includes('site')"
+                  label="⚠ (旧)管理员设置中的默认 AI"
                   value="site"
                 />
                 <el-option
                   v-for="p in overview.sharedConfig?.profiles || []"
                   :key="p.id"
                   :label="`🔑 ${p.name}${p.model ? ' (' + p.model + ')' : ''}`"
+                  value-type="string"
                   :value="p.id"
                 />
               </el-select>
-              <span
-                v-if="(row.sharedAIProfileId || 'none') !== 'none'"
-                :title="row.sharedAIReady ? '当前分配的 API 已就绪' : '该方案尚未配置有效 Key 或 baseURL'"
-                :style="{ fontSize: '12px', color: row.sharedAIReady ? '#67c23a' : '#e6a23c', fontWeight: 700 }"
-              >{{ row.sharedAIReady ? '✓' : '⚠' }}</span>
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="createdScriptCount" label="自建" width="60" />
-        <el-table-column prop="playedScriptCount" label="玩过" width="60" />
-        <el-table-column prop="totalTurns" label="回合" width="60" />
+        <el-table-column prop="createdScriptCount" label="自建" width="58" />
+        <el-table-column prop="playedScriptCount" label="玩过" width="58" />
+        <el-table-column prop="totalTurns" label="回合" width="58" />
         <el-table-column label="今日 / 累计Token" width="138">
           <template #default="{ row }">
             <span style="font-size: 12px">{{ row.todayTurns || 0 }}轮/{{ fmtTokens(row.todayTokens) }} · 总{{ fmtTokens(row.totalTokens) }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="totalSnapshots" label="快照" width="60" />
+        <el-table-column prop="totalSnapshots" label="快照" width="58" />
         <el-table-column label="注册时间" width="152">
           <template #default="{ row }">{{ fmtTime(row.createdAt) }}</template>
         </el-table-column>
@@ -237,8 +210,8 @@
     <!-- 新增 / 编辑共享 API 方案弹窗 -->
     <el-dialog v-model="profileDialog" :title="profileForm.id ? '编辑共享 API 方案' : '新增共享 API 方案'" width="520px" class="mobile-dialog">
       <el-form label-position="top">
-        <el-form-item label="方案名称（仅管理员后台与受权玩家可见方案名）">
-          <el-input v-model="profileForm.name" placeholder="例如：DeepSeek 公益号 / 朋友专属 Gemini" />
+        <el-form-item label="方案名称（受权玩家可在切换列表里看到此名称）">
+          <el-input v-model="profileForm.name" placeholder="例如：DeepSeek 公益号 / 朋友专属 Gemini Flash" />
         </el-form-item>
         <el-form-item label="接口地址 baseURL（OpenAI 兼容协议）">
           <el-input v-model="profileForm.baseURL" placeholder="https://api.deepseek.com 或 https://generativelanguage.googleapis.com/v1beta/openai" />
@@ -247,7 +220,7 @@
           <el-input v-model="profileForm.apiKey" type="password" show-password :placeholder="profileForm.id && profileForm.hasKey ? '留空表示继续使用原密钥；输入新 Key 将覆盖' : 'sk-...'" />
         </el-form-item>
         <el-form-item label="模型名">
-          <el-input v-model="profileForm.model" placeholder="deepseek-chat / gemini-2.5-flash / ..." />
+          <el-input v-model="profileForm.model" placeholder="deepseek-chat / gemini-2.5-flash / gemini-4-hydrogen / ..." />
         </el-form-item>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px">
           <el-form-item label="温度">
@@ -258,14 +231,14 @@
           </el-form-item>
         </div>
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px">
-          <el-form-item label="上下文控费档位（硬上限）">
+          <el-form-item label="上下文策略（此方案默认与上限）">
             <el-select v-model="profileForm.entityMode" style="width: 100%">
-              <el-option label="eco 超省控费（推荐，≤2毛/回合）" value="eco" />
+              <el-option label="eco 超省控费（推荐，省75%+）" value="eco" />
               <el-option label="lite 均衡精简（省55%）" value="lite" />
-              <el-option label="full 全量注入（极费钱）" value="full" />
+              <el-option label="full 全量注入" value="full" />
             </el-select>
           </el-form-item>
-          <el-form-item label="携带最近历史回合数上限">
+          <el-form-item label="携带最近历史回合上限">
             <el-input-number v-model="profileForm.historyTurns" :min="1" :max="30" :step="1" style="width: 100%" />
           </el-form-item>
         </div>
@@ -297,7 +270,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api';
@@ -306,7 +279,6 @@ import { authState, refreshAuth } from '../state';
 const router = useRouter();
 const loaded = ref(false);
 const refreshing = ref(false);
-const applyingEco = ref(false);
 const overview = ref(null);
 const testingId = ref('');
 
@@ -330,12 +302,6 @@ const profileForm = reactive({
   stream: true,
 });
 
-const siteDefaultHighCost = computed(() => {
-  const s = overview.value?.sharedConfig?.siteDefault;
-  if (!s) return false;
-  return s.historyTurns === 0 || s.historyTurns > 6 || s.entityMode === 'full' || s.maxTokens > 12000 || s.lowThinking === false;
-});
-
 function modeLabel(m) {
   return { eco: 'eco 超省', lite: 'lite 均衡', full: 'full 全量' }[m] || m || 'eco';
 }
@@ -345,19 +311,6 @@ function fmtTokens(n) {
   if (v >= 1000000) return (v / 1000000).toFixed(2) + 'M';
   if (v >= 1000) return (v / 1000).toFixed(1) + 'K';
   return String(v);
-}
-
-async function applySiteEco() {
-  applyingEco.value = true;
-  try {
-    await api.saveSettings({ ai: { entityMode: 'eco', historyTurns: 2, maxTokens: 8192, lowThinking: true } });
-    await load(true);
-    ElMessage.success('已将站点默认 AI 切换为「状态记忆省流」模式（只发最近2轮+实体/账本/纪要，eco，低思考）');
-  } catch (e) {
-    ElMessage.error(e.message || '切换失败');
-  } finally {
-    applyingEco.value = false;
-  }
 }
 
 function fmtTime(ts) {
@@ -416,7 +369,7 @@ async function saveProfile() {
 
 async function removeProfile(p) {
   try {
-    await ElMessageBox.confirm(`确认删除共享方案「${p.name}」吗？当前绑定此方案的玩家将自动关闭共享权限。`, '删除方案', { type: 'warning' });
+    await ElMessageBox.confirm(`确认删除共享方案「${p.name}」吗？当前绑定此方案的玩家将自动取消该权限。`, '删除方案', { type: 'warning' });
     const r = await api.deleteSharedAIProfile(p.id);
     if (r.overview) overview.value = r.overview;
     ElMessage.success('已删除方案');
@@ -453,20 +406,15 @@ async function testFormProfile() {
   }
 }
 
-async function assignSharedAI(row, profileId) {
-  const prev = row.sharedAIProfileId;
+async function assignSharedAIs(row, profileIds) {
+  const prev = [...(row.sharedProfileIds || [])];
   row._toggling = true;
   try {
-    await api.setUserSharedAI(row.id, { profileId });
+    await api.setUserSharedAI(row.id, { profileIds });
     await load(true);
-    if (profileId === 'none') ElMessage.success(`已关闭 ${row.displayName} 的共享 AI`);
-    else if (profileId === 'site') ElMessage.success(`已为 ${row.displayName} 分配：站点默认 AI`);
-    else {
-      const sp = overview.value?.sharedConfig?.profiles?.find((x) => x.id === profileId);
-      ElMessage.success(`已为 ${row.displayName} 分配：${sp ? sp.name : '自定义方案'}`);
-    }
+    ElMessage.success(profileIds.length ? `已为 ${row.displayName} 开放 ${profileIds.length} 个共享 API` : `已关闭 ${row.displayName} 的全部共享 API`);
   } catch (e) {
-    row.sharedAIProfileId = prev;
+    row.sharedProfileIds = prev;
     ElMessage.error(e.message || '操作失败');
   } finally {
     row._toggling = false;
@@ -509,9 +457,6 @@ onMounted(() => load(false));
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-.shared-card.is-default {
-  border-color: rgba(232, 162, 59, 0.45);
 }
 .shared-name {
   font-weight: 700;

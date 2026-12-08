@@ -16,6 +16,9 @@ export const appSettings = reactive({
   siteAiAvailable: false,
   sharedAiLabel: '',
   isAdmin: false,
+  activeAiKey: '',
+  aiProfiles: [],
+  availableModels: [],
   ai: {
     mode: 'api',
     baseURL: '',
@@ -76,6 +79,9 @@ export async function loadAppSettings(force = false) {
   appSettings.siteAiAvailable = !!s.siteAiAvailable;
   appSettings.sharedAiLabel = s.sharedAiLabel || '';
   appSettings.isAdmin = !!s.isAdmin;
+  appSettings.activeAiKey = s.activeAiKey || '';
+  appSettings.aiProfiles = Array.isArray(s.aiProfiles) ? s.aiProfiles : [];
+  appSettings.availableModels = Array.isArray(s.availableModels) ? s.availableModels : [];
   appSettings.loaded = true;
   applyTheme(appSettings.display.theme);
   applyDisplayVars(appSettings.display);
