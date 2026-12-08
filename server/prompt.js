@@ -137,24 +137,160 @@ function entityContext(script, state, mode, activeHintsText = '') {
   return lines.join('\n');
 }
 
-function compactBackground(bgText, turn, mode) {
+function compactBackground(bgText) {
   const s = String(bgText || '').trim();
-  if (!s) return '（无）';
-  if (mode === 'full') return s;
-  const limit = mode === 'eco' ? (turn <= 1 ? 5500 : 2400) : (turn <= 1 ? 10000 : 5200);
-  if (s.length <= limit) return s;
-  const head = Math.floor(limit * 0.62);
-  const tail = limit - head;
-  return s.slice(0, head) + '\n……（中间部分设定已记入状态记忆，此处略约 ' + (s.length - limit) + ' 字）……\n' + s.slice(-tail);
+  // 世界背景中往往包含作者的视角、字数（如 2k 字第一视角）、禁则与格式协议，任何模式下都完整保留、绝不截断
+  return s || '（无）';
 }
 
-// 仅携带最近几轮完整对话；若历史存档尚无 turnRecaps，则自动生成极简兜底摘要
-function buildHistoryMessages(scriptName, turns, historyTurns, mode, stateRecaps = []) {
+// 将 save.turns 结构化配对为回合编号数组（turnNo: 0=开局预设，1..N=玩家行动回合）
+function extractTurnPairs(turns) {
   const list = Array.isArray(turns) ? turns : [];
-  const keepPairs = Number(historyTurns ?? 2);
+  const pairs = [];
+  let seq = 1;
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i];
+    if (t.role === 'assistant') {
+      pairs.push({
+        turnNo: 0,
+        userAction: '（开局）',
+        assistantText: String(t.content || ''),
+      });
+    } else if (t.role === 'user') {
+      const next = list[i + 1];
+      const hasAi = next && next.role === 'assistant';
+      pairs.push({
+        turnNo: seq++,
+        userAction: String(t.content || ''),
+        assistantText: hasAi ? String(next.content || '') : '',
+      });
+      if (hasAi) i++;
+    }
+  }
+  return pairs;
+}
+
+const HISTORY_TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'search_history',
+      description: '当你需要回溯更早回合的剧情细节、伏笔、对话原话或某个人物/道具/地点的早期信息时，按关键词检索 3 回合之前的历史记录。',
+      parameters: {
+        type: 'object',
+        properties: {
+          keywords: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '1~4 个用于匹配的中文关键词（人名、道具、地点、事件词）',
+          },
+          limit: {
+            type: 'integer',
+            description: '最多返回几条命中回合（默认 3，最大 5）',
+          },
+        },
+        required: ['keywords'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_turns',
+      description: '根据「可检索历史回合目录」中的第 N 回合编号，直接读取指定更早回合的完整对话原文。',
+      parameters: {
+        type: 'object',
+        properties: {
+          fromTurn: { type: 'integer', description: '起始回合编号（0 表示开局）' },
+          toTurn: { type: 'integer', description: '结束回合编号（每次最多连读 3 个回合）' },
+        },
+        required: ['fromTurn'],
+      },
+    },
+  },
+];
+
+function createHistoryRetriever(turns, keepPairs = 3) {
+  const allPairs = extractTurnPairs(turns);
+  const keep = Math.max(1, Number(keepPairs || 3));
+  const olderPairs = allPairs.length > keep ? allPairs.slice(0, allPairs.length - keep) : [];
+
+  function runTool(name, args = {}) {
+    if (!olderPairs.length) return '当前没有更早的历史回合需要检索，全部对话均已在上下文中。';
+
+    if (name === 'get_turns') {
+      const from = Number(args.fromTurn ?? 0);
+      const rawTo = args.toTurn !== undefined ? Number(args.toTurn) : from;
+      const to = Math.min(rawTo, from + 2);
+      const hits = olderPairs.filter((p) => p.turnNo >= from && p.turnNo <= to);
+      if (!hits.length) {
+        return `未找到第 ${from}~${to} 回合（可检索范围：${olderPairs[0].turnNo}~${olderPairs[olderPairs.length - 1].turnNo}）。`;
+      }
+      return hits
+        .map((p) => `【第${p.turnNo}回合】\n玩家行动：${clipText(p.userAction, 300)}\n剧情正文：\n${p.assistantText.slice(0, 2600)}`)
+        .join('\n\n---\n\n');
+    }
+
+    if (name === 'search_history') {
+      const kws = Array.isArray(args.keywords)
+        ? args.keywords.map((k) => String(k || '').trim()).filter(Boolean)
+        : [String(args.keywords || '').trim()].filter(Boolean);
+      const limit = Math.min(5, Math.max(1, Number(args.limit || 3)));
+      if (!kws.length) return '请提供至少 1 个关键词。';
+      const scored = [];
+      for (const p of olderPairs) {
+        const hay = (p.userAction + '\n' + p.assistantText).toLowerCase();
+        let score = 0;
+        for (const kw of kws) {
+          if (hay.includes(kw.toLowerCase())) score++;
+        }
+        if (score > 0) scored.push({ p, score });
+      }
+      scored.sort((a, b) => b.score - a.score || b.p.turnNo - a.p.turnNo);
+      const top = scored.slice(0, limit);
+      if (!top.length) return `未检索到包含「${kws.join('、')}」的更早回合记录。`;
+      return top
+        .map(({ p }) => `【第${p.turnNo}回合（命中）】\n玩家行动：${clipText(p.userAction, 200)}\n剧情摘要/片段：${p.assistantText.slice(0, 1400)}`)
+        .join('\n\n---\n\n');
+    }
+
+    return '未知检索工具';
+  }
+
+  function recallFallback(queryText) {
+    if (!olderPairs.length || !queryText) return '';
+    const tokens = String(queryText)
+      .replace(/[^\p{Script=Han}a-zA-Z0-9]+/gu, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 2);
+    if (!tokens.length) return '';
+    const scored = [];
+    for (const p of olderPairs) {
+      const hay = p.userAction + '\n' + p.assistantText;
+      let score = 0;
+      for (const tk of tokens) {
+        if (hay.includes(tk)) score++;
+      }
+      if (score > 0) scored.push({ p, score });
+    }
+    scored.sort((a, b) => b.score - a.score || b.p.turnNo - a.p.turnNo);
+    const hits = scored.slice(0, 2);
+    if (!hits.length) return '';
+    return hits
+      .map(({ p }) => `[历史回溯 第${p.turnNo}回合] 行动：${clipText(p.userAction, 80)}\n${p.assistantText.slice(0, 900)}`)
+      .join('\n\n');
+  }
+
+  return { allPairs, olderPairs, hasOlder: olderPairs.length > 0, runTool, recallFallback };
+}
+
+// 仅携带最近几轮完整对话（0=携带全部历史），避免滚雪球重复扣费
+function buildHistoryMessages(scriptName, turns, historyTurns, mode, stateRecaps = [], hasIndexInPrompt = false) {
+  const list = Array.isArray(turns) ? turns : [];
+  const keepPairs = Number(historyTurns ?? 3);
   let kept = list;
   const out = [];
-  const hasStateRecaps = Array.isArray(stateRecaps) && stateRecaps.length > 0;
+  const hasStateRecaps = hasIndexInPrompt || (Array.isArray(stateRecaps) && stateRecaps.length > 0);
 
   if (keepPairs > 0 && list.length > keepPairs * 2) {
     const dropped = list.slice(0, list.length - keepPairs * 2);
@@ -178,27 +314,22 @@ function buildHistoryMessages(scriptName, turns, historyTurns, mode, stateRecaps
       const recentDigest = digestLines.slice(-14).join('\n');
       out.push({
         role: 'user',
-        content: `（前期剧情摘要）\n${clipText(recentDigest, mode === 'eco' ? 1100 : 1600)}`,
+        content: `（前期剧情摘要）\n${clipText(recentDigest, 1500)}`,
       });
       out.push({
         role: 'assistant',
-        content: `已根据《${scriptName}》当前实体状态、账本与摘要继续推演。`,
+        content: `已根据《${scriptName}》当前实体名录、完整状态与设定继续推演。`,
       });
     }
   }
 
   for (let i = 0; i < kept.length; i++) {
-    const t = kept[i];
-    let content = String(t.content || '');
-    if (mode !== 'full' && t.role === 'assistant' && i < kept.length - 2 && content.length > 1800) {
-      content = content.slice(0, 1200) + '\n…（前轮后半略）';
-    }
-    out.push({ role: t.role, content });
+    out.push({ role: kept[i].role, content: String(kept[i].content || '') });
   }
 
   // 确保角色交替合法（预设开局第 1 条为 assistant 时补前置 user 指令）
   if (out.length > 0 && out[0].role === 'assistant') {
-    out.unshift({ role: 'user', content: `（系统指令）请严格按照《${scriptName}》当前剧本设定输出开局回合。` });
+    out.unshift({ role: 'user', content: `（系统指令）请严格按照《${scriptName}》当前剧本设定与所有协议要求推演。` });
   }
   return out;
 }
@@ -209,25 +340,33 @@ function buildSystemPrompt(script, state, diceResults, opts) {
   const groupNames = [...new Set(allEntities(script, state).filter((e) => !e.hidden).map((e) => e.group))];
   const parts = [];
 
-  // 剧本数据协议：状态驱动记忆 + 严格语言与防串设定隔离
+  // 剧本数据协议：全量设定与协议优先 + 按需检索历史记忆
   parts.push(
     [
       '=== 剧本数据协议（最高优先级） ===',
       `【当前唯一生效剧本】《${script.name || '未命名剧本'}》（ID:${script.id}｜世界线:${state.worldlineId}）`,
-      '【状态驱动记忆规范】系统只随附最近数回合完整对话，更早的剧情真相全部沉淀在下方的「前情关键纪要」「实体名录与属性」「持续状态账本」及「剧情点状态」中。推演前请依据这些客观状态判断当前局势，并在回复末尾 JSON 中同步变更与本回合一句纪要(recap)，让下一回合无需读取全量历史也能准确接续。',
+      '【作者协议绝对铁律（必须 100% 遵守）】下方「世界背景」与「持续状态账本协议/职责」中作者写明的叙事视角（例如第一人称"我"/第二人称）、字数下限（例如要求 2000 字 / 2k 字以上）、文风要求、禁则与附带格式均为最高强制指令，必须逐条完整遵守，绝不能缩水或改用其他视角！',
+      '【按需检索 + 全量状态记忆】系统为你完整注入了全部「世界背景」「实体名录与属性」「持续状态账本」及「剧情点」，对话区默认只直读最近几回合完整内容。若本回合玩家提到的事涉及更早回合的伏笔或原话，请先查看「可检索历史回合目录」，并调用 search_history / get_turns 工具主动检索需要的那几轮原文，不必猜想。',
       '【防串设定与中文铁律】严禁混入其他作品/无关剧本的人物或设定，不得照抄系统协议原文；除非剧本明确要求外语，全文正文、台词、账本、实体值、recap 与 options 必须 100% 使用【简体中文】，严禁输出 <think> 等英文思考！',
       `【同步义务】实体组(${groupNames.join('、') || '无'})更新须逐字使用既有【实体组/实体名/属性组/属性名】；账本输出完整最新内容；未解锁词条不可剧透。`,
     ].join('\n')
   );
 
-  if (Array.isArray(state.turnRecaps) && state.turnRecaps.length) {
-    const keepCount = Math.max(0, Number(opts.historyTurns || 2));
+  if (Array.isArray(opts.olderPairs) && opts.olderPairs.length) {
+    const recapMap = new Map((state.turnRecaps || []).map((r) => [r.turn, r.text]));
+    const indexLines = opts.olderPairs.slice(-28).map((p) => {
+      const recap = recapMap.get(p.turnNo) || clipText(p.assistantText, 65);
+      return `- 第${p.turnNo}回合（行动:${clipText(p.userAction, 26)}）：${recap}`;
+    });
+    parts.push('=== 可检索历史回合目录（当前未全文注入，需要早期细节请调 search_history / get_turns 工具） ===\n' + indexLines.join('\n'));
+  } else if (Array.isArray(state.turnRecaps) && state.turnRecaps.length) {
+    const keepCount = Math.max(0, Number(opts.historyTurns || 3));
     const olderRecaps = state.turnRecaps.length > keepCount
       ? state.turnRecaps.slice(0, state.turnRecaps.length - keepCount)
       : state.turnRecaps;
     if (olderRecaps.length) {
-      const recapText = olderRecaps.slice(-18).map((r) => `- 第${r.turn}回合：${r.text}`).join('\n');
-      parts.push('=== 前情关键纪要（已发生事实，结合实体与账本判断当前局势） ===\n' + recapText);
+      const recapText = olderRecaps.slice(-24).map((r) => `- 第${r.turn}回合：${r.text}`).join('\n');
+      parts.push('=== 前情关键纪要 ===\n' + recapText);
     }
   }
 
@@ -236,19 +375,15 @@ function buildSystemPrompt(script, state, diceResults, opts) {
   if (state.worldline && (state.worldline.name || state.worldline.divergence)) {
     bgLines.push(`当前世界线：${state.worldline.name || state.worldlineId}${state.worldline.divergence ? `（变动率 ${state.worldline.divergence}）` : ''}`);
   }
-  bgLines.push(compactBackground(v.worldBackground, state.turn || 1, opts.entityMode));
-  parts.push('=== 世界背景 ===\n' + bgLines.join('\n'));
+  bgLines.push(compactBackground(v.worldBackground));
+  parts.push('=== 世界背景与作者协议（完整版，务必逐条遵守） ===\n' + bgLines.join('\n'));
 
   const rules = [];
   rules.push(`- 骰子检定：${opts.diceEnabled ? '开启。涉及不确定结果与随机机制时，必须采用下方"系统掷骰结果"，不得自行编造骰子数值。' : '关闭。不使用骰子，直接以剧情合理性推演。'}`);
   rules.push(`- 固定开局：${opts.fixedOpenEnabled ? '开启。开局回合按剧本预设的固定开局内容推进。' : '关闭。开局由 AI 自由生成。'}`);
-  rules.push('- 严格遵循世界背景中的所有禁则与输出格式要求；玩家主控角色的行动、台词、思想由玩家决定，AI 不得代写。');
+  rules.push('- **严格遵循「世界背景」中的所有视角规定、字数要求（若写了 2000 字 / 2k 字等要求必须写够）、禁则与输出格式要求**；玩家主控角色的行动、台词、思想由玩家决定，AI 不得代写。');
   rules.push('- NPC 与世界保持自主性：可以拒绝、隐瞒、犯错；重大事件需有铺垫与后果。');
-  if (opts.entityMode === 'eco') {
-    rules.push('- 每回合正文凝练生动（约 600~1000 字），直入冲突与互动细节，避免冗长凑字。');
-  } else {
-    rules.push('- 每回合正文篇幅充实饱满：剧本另有规定时按规定，未规定时正文不少于 1000 字。');
-  }
+  rules.push('- 若世界背景中未规定篇幅字数，正文保持充实饱满（不少于 1000 字）；若世界背景已写明字数要求，则以作者设定为准。');
   parts.push('=== 核心规则 ===\n' + rules.join('\n'));
 
   parts.push('=== 实体与属性（当前世界线实时状态，推演后须同步更新） ===\n' + entityContext(script, state, opts.entityMode, opts.activeHintsText));
@@ -272,24 +407,20 @@ function buildSystemPrompt(script, state, diceResults, opts) {
   if (script.states.length) {
     const lines = script.states.map((s) => {
       const cur = state.ledgers[s.title];
-      const duty = opts.entityMode !== 'full' && cur ? clipText(s.desc || '—', 80) : (s.desc || '—');
-      return `◆ ${s.title}\n  - 协议/职责：${duty}\n  - 当前记录：${cur || '（尚无动态记录，请按职责开始记录）'}`;
+      return `◆ ${s.title}\n  - 协议/职责：${s.desc || '—'}\n  - 当前记录：${cur || '（尚无动态记录，请按职责开始记录）'}`;
     });
-    parts.push('=== 持续状态账本（遵守职责，并输出给玩家看的实时记录） ===\n' + lines.join('\n'));
+    parts.push('=== 持续状态账本（协议/职责务必完整遵守，并输出实时记录） ===\n' + lines.join('\n'));
   }
 
   if (script.loopEvents.length) {
-    const lines = script.loopEvents.map((e) => `◆ ${e.title}（每 ${e.freqValue} ${e.freqUnit}）：${opts.entityMode === 'eco' ? clipText(e.desc, 80) : e.desc}`);
+    const lines = script.loopEvents.map((e) => `◆ ${e.title}（每 ${e.freqValue} ${e.freqUnit}）：${e.desc}`);
     parts.push('=== 循环事件 ===\n' + lines.join('\n'));
   }
 
   if (script.plotPoints.length) {
     const lines = script.plotPoints.map((p) => {
       const st = state.plotStatus[p.title] || '未触发';
-      if (opts.entityMode !== 'full' && (st === '已完成' || st === '失效' || st === '被改变')) {
-        return `◆ [${st}] ${p.title}`;
-      }
-      return `◆ [${st}] ${p.title}（触发时间：${p.triggerTime || '—'}）：${opts.entityMode === 'eco' ? clipText(p.desc, 100) : p.desc}`;
+      return `◆ [${st}] ${p.title}（触发时间：${p.triggerTime || '—'}）：${p.desc}`;
     });
     parts.push('=== 一次性剧情点（按条件触发，玩家改变前置后不得机械照搬） ===\n' + lines.join('\n'));
   }
@@ -620,4 +751,17 @@ function applyUpdates(script, state, updates, narrativeFallback = '') {
   return stats;
 }
 
-module.exports = { initState, rollDice, buildSystemPrompt, buildHistoryMessages, parseAIResponse, applyUpdates, entityValue, rollOnce, allEntities };
+module.exports = {
+  initState,
+  rollDice,
+  buildSystemPrompt,
+  buildHistoryMessages,
+  extractTurnPairs,
+  createHistoryRetriever,
+  HISTORY_TOOLS,
+  parseAIResponse,
+  applyUpdates,
+  entityValue,
+  rollOnce,
+  allEntities,
+};

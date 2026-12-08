@@ -106,6 +106,8 @@ export function streamTurn(scriptId, action, handlers) {
     try {
       const evt = JSON.parse(t.slice(5));
       if (evt.type === 'delta') handlers.onDelta?.(evt.text);
+      else if (evt.type === 'status') handlers.onStatus?.(evt.text);
+      else if (evt.type === 'reset') handlers.onReset?.();
       else if (evt.type === 'dice') handlers.onDice?.(evt.dice);
       else if (evt.type === 'done') {
         settled = true;

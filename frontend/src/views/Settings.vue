@@ -127,9 +127,9 @@
           </el-form-item>
           <el-form-item label="实体上下文">
             <el-select v-model="form.entityMode" style="width: 100%">
-              <el-option label="eco 超省控费（推荐，省75%+）" value="eco" />
-              <el-option label="lite 均衡精简（省55%）" value="lite" />
-              <el-option label="full 全量注入（完整原文）" value="full" />
+              <el-option label="full 全量读全（推荐，协议/实体/状态全读）" value="full" />
+              <el-option label="lite 均衡精简（长属性适当压缩）" value="lite" />
+              <el-option label="eco 超省控费（仅展本幕相关实体）" value="eco" />
             </el-select>
           </el-form-item>
         </div>
@@ -235,9 +235,9 @@ function openProfileDialog(p) {
     form.hasKey = !!p.hasKey;
     form.model = p.model || '';
     form.temperature = Number(p.temperature ?? 0.9);
-    form.maxTokens = Number(p.maxTokens || 8192);
-    form.historyTurns = Number(p.historyTurns ?? 2);
-    form.entityMode = p.entityMode || 'eco';
+    form.maxTokens = Number(p.maxTokens || 16384);
+    form.historyTurns = Number(p.historyTurns ?? 3);
+    form.entityMode = p.entityMode || 'full';
     form.lowThinking = p.lowThinking !== false;
     form.stream = p.stream !== false;
   } else {
@@ -248,9 +248,9 @@ function openProfileDialog(p) {
     form.hasKey = false;
     form.model = 'deepseek-chat';
     form.temperature = 0.9;
-    form.maxTokens = 8192;
-    form.historyTurns = 2;
-    form.entityMode = 'eco';
+    form.maxTokens = 16384;
+    form.historyTurns = 3;
+    form.entityMode = 'full';
     form.lowThinking = true;
     form.stream = true;
   }

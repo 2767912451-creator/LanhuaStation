@@ -7,7 +7,7 @@ const store = require('./store');
 const auth = require('./auth');
 const privacy = require('./privacy');
 const { importFromExcel, exportToExcel, generateCover } = require('./importer');
-const { initState, rollDice, buildSystemPrompt, buildHistoryMessages, parseAIResponse, applyUpdates, allEntities } = require('./prompt');
+const { initState, rollDice, buildSystemPrompt, buildHistoryMessages, createHistoryRetriever, HISTORY_TOOLS, parseAIResponse, applyUpdates, allEntities } = require('./prompt');
 const { streamChat } = require('./ai');
 
 const app = express();
@@ -460,15 +460,19 @@ app.post('/api/scripts/:id/turn', auth.requireAuth, express.json({ limit: '2mb' 
   try {
     const lastAssist = save.turns.slice(-2).map((t) => String(t.content || '').slice(0, 800)).join('\n');
     const ledgerHints = Object.values(save.state.ledgers || {}).filter(Boolean).join('\n');
-    const historyTurns = Number(settings.ai.historyTurns ?? 2);
+    const historyTurns = Number(settings.ai.historyTurns ?? 3);
+    const retriever = historyTurns > 0 ? createHistoryRetriever(save.turns, historyTurns) : null;
     const systemPrompt = buildSystemPrompt(script, save.state, dice, {
       ...opts,
       historyTurns,
+      olderPairs: retriever ? retriever.olderPairs : [],
       activeHintsText: action + '\n' + lastAssist + '\n' + ledgerHints,
     });
-    const recent = buildHistoryMessages(script.name, save.turns, historyTurns, opts.entityMode, save.state.turnRecaps);
+    const recent = buildHistoryMessages(script.name, save.turns, historyTurns, opts.entityMode, save.state.turnRecaps, Boolean(retriever && retriever.hasOlder));
     const reminder =
-      `\n\n（系统提醒：当前剧本为《${script.name}》，请务必用简体中文输出；严禁引入无关剧本设定或英文思考；若有设定变化，请在末尾 \`\`\`json 块中逐字匹配实体与账本名称并同步。）`;
+      `\n\n（系统提醒：当前剧本为《${script.name}》，请务必严格遵守世界背景中的人称视角、字数要求与全部协议；` +
+      (retriever && retriever.hasOlder ? '若涉及3回合之前的细节可调用 search_history/get_turns 工具检索；' : '') +
+      '请用简体中文输出，并在末尾 ```json 块中逐字匹配实体与账本名称同步全部变更与一句 recap。）';
     const messages = [
       { role: 'system', content: systemPrompt },
       ...recent,
@@ -481,6 +485,14 @@ app.post('/api/scripts/:id/turn', auth.requireAuth, express.json({ limit: '2mb' 
       full = await streamChat({
         settings,
         messages,
+        tools: retriever && retriever.hasOlder ? HISTORY_TOOLS : null,
+        onToolCall: retriever ? (name, args) => retriever.runTool(name, args) : null,
+        onStatus: (text) => send({ type: 'status', text }),
+        onResetStream: () => send({ type: 'reset' }),
+        onToolsUnsupported: () => {
+          const fb = retriever ? retriever.recallFallback(action) : '';
+          return fb ? `（模型接口不支持工具调用，系统已自动为你召回相关更早回合供参考）\n${fb}` : '';
+        },
         onDelta: (piece) => send({ type: 'delta', text: piece }),
         onUsage: (u) => { apiUsage = u; },
         signal: ac.signal,

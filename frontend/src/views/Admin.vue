@@ -233,9 +233,9 @@
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px">
           <el-form-item label="上下文策略（此方案默认与上限）">
             <el-select v-model="profileForm.entityMode" style="width: 100%">
-              <el-option label="eco 超省控费（推荐，省75%+）" value="eco" />
-              <el-option label="lite 均衡精简（省55%）" value="lite" />
-              <el-option label="full 全量注入" value="full" />
+              <el-option label="full 全量读全（推荐，协议/实体/状态全读）" value="full" />
+              <el-option label="lite 均衡精简（省实体长度）" value="lite" />
+              <el-option label="eco 超省控费（仅展本幕相关实体）" value="eco" />
             </el-select>
           </el-form-item>
           <el-form-item label="携带最近历史回合上限">
@@ -294,9 +294,9 @@ const profileForm = reactive({
   hasKey: false,
   model: '',
   temperature: 0.9,
-  maxTokens: 8192,
-  historyTurns: 2,
-  entityMode: 'eco',
+  maxTokens: 16384,
+  historyTurns: 3,
+  entityMode: 'full',
   lowThinking: true,
   dailyTurnLimit: 0,
   stream: true,
@@ -328,9 +328,9 @@ function openProfileDialog(p) {
     profileForm.hasKey = !!p.hasKey;
     profileForm.model = p.model;
     profileForm.temperature = Number(p.temperature ?? 0.9);
-    profileForm.maxTokens = Number(p.maxTokens || 8192);
-    profileForm.historyTurns = Number(p.historyTurns ?? 2);
-    profileForm.entityMode = p.entityMode || 'eco';
+    profileForm.maxTokens = Number(p.maxTokens || 16384);
+    profileForm.historyTurns = Number(p.historyTurns ?? 3);
+    profileForm.entityMode = p.entityMode || 'full';
     profileForm.lowThinking = p.lowThinking !== false;
     profileForm.dailyTurnLimit = Number(p.dailyTurnLimit || 0);
     profileForm.stream = p.stream !== false;
@@ -342,9 +342,9 @@ function openProfileDialog(p) {
     profileForm.hasKey = false;
     profileForm.model = 'deepseek-chat';
     profileForm.temperature = 0.9;
-    profileForm.maxTokens = 8192;
-    profileForm.historyTurns = 2;
-    profileForm.entityMode = 'eco';
+    profileForm.maxTokens = 16384;
+    profileForm.historyTurns = 3;
+    profileForm.entityMode = 'full';
     profileForm.lowThinking = true;
     profileForm.dailyTurnLimit = 0;
     profileForm.stream = true;

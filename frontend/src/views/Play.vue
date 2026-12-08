@@ -58,7 +58,8 @@
           <div class="story-text md-body" v-html="storyHtml"></div>
           <div v-if="streaming" class="stream-status">
             <span class="cursor">▍</span>
-            <span v-if="syncingState" class="syncing-pill">正在同步世界状态与账本……</span>
+            <span v-if="streamStatusText" class="syncing-pill">🔍 {{ streamStatusText }}</span>
+            <span v-else-if="syncingState" class="syncing-pill">正在同步世界状态与账本……</span>
           </div>
 
           <div v-if="!streaming && diceOfPage.length" style="margin-top: 16px">
@@ -342,6 +343,7 @@ const streaming = ref(false);
 const streamingText = ref('');
 const streamingHtml = ref('');
 const syncingState = ref(false);
+const streamStatusText = ref('');
 const streamingDice = ref([]);
 const lastUsage = ref(null);
 const selectedAiKey = ref('');
@@ -681,6 +683,7 @@ function resetStreamState() {
   streamingText.value = '';
   streamingHtml.value = '';
   syncingState.value = false;
+  streamStatusText.value = '';
   streamingDice.value = [];
 }
 
@@ -788,7 +791,15 @@ function runTurnStream(turnAction, { isSystem = false, regenerate = false } = {}
     onDice: (d) => {
       streamingDice.value = d || [];
     },
+    onStatus: (text) => {
+      streamStatusText.value = text || '';
+    },
+    onReset: () => {
+      streamingText.value = '';
+      streamingHtml.value = '';
+    },
     onDelta: (piece) => {
+      if (piece) streamStatusText.value = '';
       streamingText.value += piece;
       scheduleStreamRender();
     },

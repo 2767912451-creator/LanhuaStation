@@ -338,10 +338,10 @@ function defaultSettings() {
       apiKey: '',
       model: 'gemini-2.5-flash',
       temperature: 0.9,
-      maxTokens: 8192,
+      maxTokens: 16384,
       stream: true,
-      historyTurns: 2,
-      entityMode: 'eco',
+      historyTurns: 3,
+      entityMode: 'full',
       lowThinking: true,
       allowGuestUse: false, // 管理员可开启：允许未配置 Key 的其他登录玩家使用站点默认 AI 进行推演（绝不回传 Key）
     },
@@ -508,9 +508,9 @@ function getAdminSharedConfig() {
       hasKey: Boolean(site.ai.apiKey),
       ready: Boolean(site.ai.apiKey && site.ai.baseURL),
       temperature: Number(site.ai.temperature ?? 0.9),
-      maxTokens: Number(site.ai.maxTokens || 8192),
-      historyTurns: Number(site.ai.historyTurns ?? 2),
-      entityMode: site.ai.entityMode || 'eco',
+      maxTokens: Number(site.ai.maxTokens || 16384),
+      historyTurns: Number(site.ai.historyTurns ?? 3),
+      entityMode: site.ai.entityMode || 'full',
       lowThinking: site.ai.lowThinking !== false,
       stream: site.ai.stream !== false,
       assignedCount: countUsers('site'),
@@ -524,9 +524,9 @@ function getAdminSharedConfig() {
       hasKey: Boolean(p.apiKey),
       ready: Boolean(p.apiKey && p.baseURL),
       temperature: Number(p.temperature ?? 0.9),
-      maxTokens: Number(p.maxTokens || 8192),
-      historyTurns: Number(p.historyTurns ?? 2),
-      entityMode: p.entityMode || 'eco',
+      maxTokens: Number(p.maxTokens || 16384),
+      historyTurns: Number(p.historyTurns ?? 3),
+      entityMode: p.entityMode || 'full',
       lowThinking: p.lowThinking !== false,
       dailyTurnLimit: Number(p.dailyTurnLimit || 0),
       stream: p.stream !== false,
@@ -552,7 +552,7 @@ function saveAdminSharedProfile(data = {}) {
     apiKey = rawKey;
   }
 
-  const validMode = ['eco', 'lite', 'full'].includes(data.entityMode) ? data.entityMode : 'eco';
+  const validMode = ['eco', 'lite', 'full'].includes(data.entityMode) ? data.entityMode : 'full';
   const entry = {
     id: existing ? existing.id : id(),
     name,
@@ -560,8 +560,8 @@ function saveAdminSharedProfile(data = {}) {
     apiKey,
     model,
     temperature: Number(data.temperature ?? 0.9),
-    maxTokens: Math.max(512, Number(data.maxTokens || 8192)),
-    historyTurns: Math.max(1, Number(data.historyTurns || 2)),
+    maxTokens: Math.max(512, Number(data.maxTokens || 16384)),
+    historyTurns: Math.max(0, Number(data.historyTurns ?? 3)),
     entityMode: validMode,
     lowThinking: data.lowThinking !== false,
     dailyTurnLimit: Math.max(0, Number(data.dailyTurnLimit || 0)),
@@ -733,7 +733,7 @@ function saveUserPersonalProfile(user, data = {}) {
     apiKey = rawKey;
   }
 
-  const validMode = ['eco', 'lite', 'full'].includes(data.entityMode) ? data.entityMode : 'eco';
+  const validMode = ['eco', 'lite', 'full'].includes(data.entityMode) ? data.entityMode : 'full';
   const entry = {
     id: existing ? existing.id : id(),
     name,
@@ -741,8 +741,8 @@ function saveUserPersonalProfile(user, data = {}) {
     apiKey,
     model,
     temperature: Number(data.temperature ?? 0.9),
-    maxTokens: Math.max(512, Number(data.maxTokens || 8192)),
-    historyTurns: Math.max(0, Number(data.historyTurns ?? 2)),
+    maxTokens: Math.max(512, Number(data.maxTokens || 16384)),
+    historyTurns: Math.max(0, Number(data.historyTurns ?? 3)),
     entityMode: validMode,
     lowThinking: data.lowThinking !== false,
     stream: data.stream !== false,
@@ -826,11 +826,6 @@ function clampMode(userMode, capMode) {
 
 function wrapSharedEffective(userSet, site, sharedObj) {
   const pAi = sharedObj.ai;
-  const capHist = Number(pAi.historyTurns || 2);
-  const uHist = Number(userSet.ai.historyTurns ?? capHist);
-  const effectiveHistory = capHist > 0 ? (uHist > 0 ? Math.min(uHist, capHist) : capHist) : uHist;
-  const capTokens = Number(pAi.maxTokens || 8192);
-  const uTokens = Number(userSet.ai.maxTokens || capTokens);
   return {
     ...userSet,
     _isSharedAI: true,
@@ -839,9 +834,9 @@ function wrapSharedEffective(userSet, site, sharedObj) {
     ai: {
       ...site.ai,
       ...pAi,
-      historyTurns: effectiveHistory,
-      entityMode: clampMode(userSet.ai.entityMode, pAi.entityMode || 'eco'),
-      maxTokens: Math.min(capTokens, uTokens),
+      historyTurns: Number(pAi.historyTurns ?? 3),
+      entityMode: pAi.entityMode || 'full',
+      maxTokens: Number(pAi.maxTokens || 16384),
       lowThinking: pAi.lowThinking !== false,
     },
   };
