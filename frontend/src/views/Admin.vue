@@ -44,7 +44,10 @@
             你可以创建任意多个共享 API（如 DeepSeek 公益、Gemini 2.5、中转备用），然后在下表为每位玩家单独勾选开启哪 1 个或多个（玩家游玩时也可随时切换）。
           </div>
         </div>
-        <el-button type="primary" size="small" @click="openProfileDialog(null)">＋ 新增共享 API 方案</el-button>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap">
+          <el-button size="small" :loading="refreshingBalances" @click="checkAllBalances">💰 一键刷新全部余额</el-button>
+          <el-button type="primary" size="small" @click="openProfileDialog(null)">＋ 新增共享 API 方案</el-button>
+        </div>
       </div>
 
       <div v-if="overview.sharedConfig.profiles.length === 0" style="padding: 20px; text-align: center; color: var(--omni-text-2); border: 1px dashed var(--omni-border); border-radius: 10px; font-size: 13px">
@@ -70,8 +73,16 @@
             <div><b>Key：</b>{{ p.keyMask || '（未填写）' }} · {{ p.stream ? '流式' : '非流式' }} · 温度 {{ p.temperature }}</div>
             <div><b>策略：</b>{{ modeLabel(p.entityMode) }} · 历史 {{ p.historyTurns }} 轮 · 上限 {{ p.maxTokens }} · {{ p.lowThinking ? '低思考' : '全思考' }} · {{ p.dailyTurnLimit > 0 ? `日限 ${p.dailyTurnLimit} 轮` : '不限轮数' }}</div>
           </div>
+          <div v-if="balanceMap[p.id]" class="balance-pill" :class="{ ok: balanceMap[p.id].ok, warn: !balanceMap[p.id].ok }">
+            <template v-if="balanceMap[p.id].ok">
+              💰 {{ balanceMap[p.id].summary }}
+              <span v-if="balanceMap[p.id].expiresAt > 0"> · 有效期至 {{ fmtExpire(balanceMap[p.id].expiresAt) }}</span>
+            </template>
+            <template v-else>⚠️ {{ balanceMap[p.id].error }}</template>
+          </div>
           <div class="shared-actions">
             <el-button size="small" :loading="testingId === p.id" @click="testProfile(p.id)">测试</el-button>
+            <el-button size="small" :loading="checkingBalanceId === p.id" :disabled="!p.ready" @click="checkProfileBalance(p.id)">💰 查余额</el-button>
             <el-button size="small" plain @click="openProfileDialog(p)">编辑</el-button>
             <el-button size="small" type="danger" plain @click="removeProfile(p)">删除</el-button>
           </div>
@@ -260,8 +271,12 @@
       <div v-if="formTestResult" :style="{ color: formTestResult.ok ? '#67c23a' : 'var(--omni-danger)', fontSize: '13px', marginBottom: '8px' }">
         {{ formTestResult.ok ? '✓ 连通成功：' + formTestResult.reply : '✗ ' + formTestResult.error }}
       </div>
+      <div v-if="formBalanceResult" :style="{ color: formBalanceResult.ok ? '#67c23a' : '#e6a23c', fontSize: '13px', marginBottom: '8px' }">
+        {{ formBalanceResult.ok ? '💰 ' + formBalanceResult.summary : '⚠️ ' + formBalanceResult.error }}
+      </div>
       <template #footer>
         <el-button :loading="formTesting" @click="testFormProfile">测试连通</el-button>
+        <el-button :loading="formCheckingBalance" @click="checkFormBalance">💰 查余额</el-button>
         <el-button @click="profileDialog = false">取消</el-button>
         <el-button type="primary" :loading="savingProfile" @click="saveProfile">保存方案</el-button>
       </template>
@@ -281,11 +296,16 @@ const loaded = ref(false);
 const refreshing = ref(false);
 const overview = ref(null);
 const testingId = ref('');
+const checkingBalanceId = ref('');
+const refreshingBalances = ref(false);
+const balanceMap = reactive({});
 
 const profileDialog = ref(false);
 const savingProfile = ref(false);
 const formTesting = ref(false);
 const formTestResult = ref(null);
+const formCheckingBalance = ref(false);
+const formBalanceResult = ref(null);
 const profileForm = reactive({
   id: '',
   name: '',
@@ -320,6 +340,7 @@ function fmtTime(ts) {
 
 function openProfileDialog(p) {
   formTestResult.value = null;
+  formBalanceResult.value = null;
   if (p) {
     profileForm.id = p.id;
     profileForm.name = p.name;
@@ -403,6 +424,65 @@ async function testFormProfile() {
     formTestResult.value = { ok: false, error: e.message };
   } finally {
     formTesting.value = false;
+  }
+}
+
+function fmtExpire(ts) {
+  const ms = Number(ts) < 1e12 ? Number(ts) * 1000 : Number(ts);
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  return new Date(ms).toLocaleDateString('zh-CN');
+}
+
+async function checkProfileBalance(pid, silent = false) {
+  checkingBalanceId.value = pid;
+  try {
+    const r = await api.checkSharedBalance({ profileId: pid });
+    balanceMap[pid] = r;
+    if (!silent) {
+      if (r.ok) ElMessage.success(r.summary);
+      else ElMessage.warning(r.error || '无法获取余额');
+    }
+    return r;
+  } catch (e) {
+    const err = { ok: false, error: e.message || '查余额失败' };
+    balanceMap[pid] = err;
+    if (!silent) ElMessage.error(err.error);
+    return err;
+  } finally {
+    if (checkingBalanceId.value === pid) checkingBalanceId.value = '';
+  }
+}
+
+async function checkAllBalances() {
+  const list = (overview.value?.sharedProfiles || []).filter((p) => p.ready);
+  if (!list.length) {
+    ElMessage.info('暂无已填 Key 的共享方案');
+    return;
+  }
+  refreshingBalances.value = true;
+  try {
+    const results = await Promise.all(list.map((p) => checkProfileBalance(p.id, true)));
+    const okCount = results.filter((r) => r && r.ok).length;
+    ElMessage.success(`已刷新 ${list.length} 个方案（${okCount} 个支持站内查余额）`);
+  } finally {
+    refreshingBalances.value = false;
+  }
+}
+
+async function checkFormBalance() {
+  formCheckingBalance.value = true;
+  formBalanceResult.value = null;
+  try {
+    const r = await api.checkSharedBalance({
+      profileId: profileForm.id,
+      ai: { ...profileForm },
+    });
+    formBalanceResult.value = r;
+    if (profileForm.id) balanceMap[profileForm.id] = r;
+  } catch (e) {
+    formBalanceResult.value = { ok: false, error: e.message || '查余额失败' };
+  } finally {
+    formCheckingBalance.value = false;
   }
 }
 
@@ -499,5 +579,23 @@ onMounted(() => load(false));
   flex-wrap: wrap;
   margin-top: auto;
   padding-top: 4px;
+}
+.balance-pill {
+  font-size: 12px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--omni-border);
+  line-height: 1.45;
+  word-break: break-word;
+}
+.balance-pill.ok {
+  background: rgba(103, 194, 58, 0.1);
+  border-color: rgba(103, 194, 58, 0.4);
+  color: #67c23a;
+}
+.balance-pill.warn {
+  background: rgba(230, 162, 60, 0.08);
+  border-color: rgba(230, 162, 60, 0.4);
+  color: #e6a23c;
 }
 </style>

@@ -366,4 +366,194 @@ async function streamChat({ settings, messages, tools = null, onToolCall = null,
   return '';
 }
 
-module.exports = { streamChat, stripThinkTags };
+function normalizeRootURL(baseURL) {
+  let u = String(baseURL || 'https://api.deepseek.com').trim().replace(/\/+$/, '');
+  u = u.replace(/\/chat\/completions$/i, '');
+  u = u.replace(/\/v1beta\/openai$/i, '');
+  u = u.replace(/\/v1$/i, '');
+  return u.replace(/\/+$/, '');
+}
+
+async function fetchJsonSafe(url, headers, timeoutMs = 10000) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(new Error('请求超时')), timeoutMs);
+  try {
+    const resp = await fetch(url, { method: 'GET', headers, signal: ac.signal });
+    const text = await resp.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch (_) {}
+    return { ok: resp.ok, status: resp.status, json, text };
+  } catch (e) {
+    return { ok: false, status: 0, json: null, text: String(e?.message || e) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function fmtDateUTC(d) {
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * 查询官方或兼容中转站 API Key 剩余额度（仅服务端代理调用）
+ * 支持：DeepSeek、Moonshot/Kimi、NewAPI/OneAPI/YAPI（/api/usage/token 与 /v1/dashboard/billing）
+ */
+async function queryBalance(ai) {
+  const apiKey = String(ai?.apiKey || '').trim();
+  const baseURL = String(ai?.baseURL || 'https://api.deepseek.com').trim();
+  if (!apiKey) {
+    return { ok: false, supported: false, error: '未配置 API Key' };
+  }
+
+  let host = '';
+  try {
+    host = new URL(baseURL).hostname.toLowerCase();
+  } catch (_) {}
+  const rootURL = normalizeRootURL(baseURL);
+  const authHeaders = { Authorization: `Bearer ${apiKey}` };
+
+  // 1. Google Gemini 官方不支持用 API Key 查余额
+  if (host.includes('generativelanguage.googleapis.com')) {
+    return {
+      ok: false,
+      supported: false,
+      provider: 'gemini',
+      error: 'Google Gemini 官方 API Key 不支持接口查余额，请前往 Google AI Studio 控制台查看。',
+    };
+  }
+
+  // 2. DeepSeek 官方
+  if (host === 'api.deepseek.com' || host.endsWith('.deepseek.com')) {
+    const r = await fetchJsonSafe(`${rootURL}/user/balance`, authHeaders);
+    if (r.ok && r.json && Array.isArray(r.json.balance_infos) && r.json.balance_infos.length > 0) {
+      const info = r.json.balance_infos[0];
+      const currency = info.currency || 'CNY';
+      const sym = currency === 'USD' ? '$' : '¥';
+      const rem = Number(info.total_balance || 0);
+      return {
+        ok: true,
+        supported: true,
+        provider: 'deepseek',
+        currency,
+        unlimited: false,
+        remaining: rem,
+        total: rem,
+        used: null,
+        summary: `剩余 ${sym}${rem.toFixed(2)} (${currency})`,
+      };
+    }
+    return {
+      ok: false,
+      supported: false,
+      provider: 'deepseek',
+      error: r.json?.error?.message || r.text?.slice(0, 120) || `HTTP ${r.status || '网络错误'}`,
+    };
+  }
+
+  // 3. Moonshot / Kimi 官方
+  if (host === 'api.moonshot.cn' || host.endsWith('.moonshot.cn') || host.endsWith('.moonshot.ai')) {
+    const r = await fetchJsonSafe(`${rootURL}/v1/users/me/balance`, authHeaders);
+    const avail = r.json?.data?.available_balance;
+    if (r.ok && avail !== undefined && Number.isFinite(Number(avail))) {
+      const rem = Number(avail);
+      return {
+        ok: true,
+        supported: true,
+        provider: 'moonshot',
+        currency: 'CNY',
+        unlimited: false,
+        remaining: rem,
+        total: rem,
+        used: null,
+        summary: `剩余 ¥${rem.toFixed(2)}`,
+      };
+    }
+    return {
+      ok: false,
+      supported: false,
+      provider: 'moonshot',
+      error: r.json?.error?.message || r.text?.slice(0, 120) || `HTTP ${r.status || '网络错误'}`,
+    };
+  }
+
+  // 4. 通用中转站（OneAPI / NewAPI / Veloera / YAPI 等）
+  // 4a. 优先尝试 NewAPI / OneAPI 令牌额度接口 /api/usage/token
+  let lastError = '';
+  const tokRes = await fetchJsonSafe(`${rootURL}/api/usage/token`, authHeaders);
+  if (tokRes.ok && tokRes.json && tokRes.json.code === true && tokRes.json.data) {
+    const d = tokRes.json.data;
+    const unlimited = Boolean(d.unlimited_quota);
+    const used = Number.isFinite(Number(d.total_used)) ? Number(d.total_used) : 0;
+    const granted = Number.isFinite(Number(d.total_granted)) ? Number(d.total_granted) : 0;
+    const avail = Number.isFinite(Number(d.total_available))
+      ? Number(d.total_available)
+      : Math.max(0, granted - used);
+    const expiresAt = Number(d.expires_at || 0) || 0;
+    return {
+      ok: true,
+      supported: true,
+      provider: 'newapi-token',
+      currency: 'USD',
+      unlimited,
+      remaining: unlimited ? null : avail,
+      used,
+      total: unlimited ? null : granted,
+      expiresAt,
+      summary: unlimited
+        ? `无限额度（已用 $${used.toFixed(2)}）`
+        : `剩余 $${avail.toFixed(2)} / 总额 $${granted.toFixed(2)}（已用 $${used.toFixed(2)}）`,
+    };
+  } else if (tokRes.status && tokRes.status !== 404) {
+    lastError = tokRes.json?.message || tokRes.json?.error?.message || '';
+  }
+
+  // 4b. 回退 OpenAI / OneAPI 兼容账单接口 /v1/dashboard/billing/subscription + usage
+  const subRes = await fetchJsonSafe(`${rootURL}/v1/dashboard/billing/subscription`, authHeaders);
+  const sub = subRes.json;
+  const hardLimit = sub && (sub.hard_limit_usd ?? sub.system_hard_limit_usd);
+  if (subRes.ok && hardLimit !== undefined && Number.isFinite(Number(hardLimit))) {
+    const total = Number(hardLimit);
+    const unlimited = total >= 10000000; // OneAPI/NewAPI 无限额度哨兵值（1e8）
+    const now = new Date();
+    const start = new Date(now.getTime() - 99 * 86400 * 1000);
+    const end = new Date(now.getTime() + 1 * 86400 * 1000);
+    const usageUrl = `${rootURL}/v1/dashboard/billing/usage?start_date=${fmtDateUTC(start)}&end_date=${fmtDateUTC(end)}`;
+    const usageRes = await fetchJsonSafe(usageUrl, authHeaders);
+    const hasUsage = usageRes.ok && usageRes.json && Number.isFinite(Number(usageRes.json.total_usage));
+    const used = hasUsage ? Number(usageRes.json.total_usage) / 100 : null;
+    const avail = unlimited ? null : Math.max(0, total - (used || 0));
+    const expiresAt = Number(sub.access_until || 0) || 0;
+    return {
+      ok: true,
+      supported: true,
+      provider: 'oneapi-billing',
+      currency: 'USD',
+      unlimited,
+      remaining: avail,
+      used,
+      total: unlimited ? null : total,
+      expiresAt,
+      summary: unlimited
+        ? (used !== null ? `无限额度（近期已用 $${used.toFixed(2)}）` : '无限额度')
+        : (used !== null
+          ? `剩余 $${avail.toFixed(2)} / 总额 $${total.toFixed(2)}（已用 $${used.toFixed(2)}）`
+          : `总额 $${total.toFixed(2)}`),
+    };
+  }
+  if (!lastError) {
+    lastError = subRes.json?.error?.message || subRes.json?.message || '';
+  }
+
+  return {
+    ok: false,
+    supported: false,
+    provider: 'relay',
+    error: lastError
+      ? `该中转站未开放余额查询（${String(lastError).slice(0, 80)}）`
+      : '该中转站未开放 API Key 查余额接口，请前往中转站控制台查看',
+  };
+}
+
+module.exports = { streamChat, stripThinkTags, queryBalance };

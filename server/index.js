@@ -8,7 +8,7 @@ const auth = require('./auth');
 const privacy = require('./privacy');
 const { importFromExcel, exportToExcel, generateCover } = require('./importer');
 const { initState, rollDice, buildSystemPrompt, buildHistoryMessages, createHistoryRetriever, HISTORY_TOOLS, parseAIResponse, applyUpdates, allEntities } = require('./prompt');
-const { streamChat } = require('./ai');
+const { streamChat, queryBalance } = require('./ai');
 
 const app = express();
 const PORT = process.env.PORT || 3210;
@@ -774,6 +774,28 @@ app.post('/api/admin/shared-ai/test', auth.requireAuth, auth.requireAdmin, async
     res.json({ ok: true, reply: reply.slice(0, 50) });
   } catch (e) {
     res.json({ ok: false, error: String(e.message || e) });
+  }
+});
+
+// 管理员：代理查询共享 API 余额/剩余额度（绝不向前端暴露真实 Key）
+app.post('/api/admin/shared-ai/balance', auth.requireAuth, auth.requireAdmin, async (req, res) => {
+  try {
+    const settings = store.resolveAdminTestAI(req.body || {});
+    const result = await queryBalance(settings.ai);
+    res.json(result);
+  } catch (e) {
+    res.json({ ok: false, supported: false, error: String(e?.message || e) });
+  }
+});
+
+// 用户：代理查询个人 API 余额/剩余额度
+app.post('/api/settings/balance', auth.requireAuth, async (req, res) => {
+  try {
+    const settings = store.resolveUserTestAI(req.user, req.body || {});
+    const result = await queryBalance(settings.ai);
+    res.json(result);
+  } catch (e) {
+    res.json({ ok: false, supported: false, error: String(e?.message || e) });
   }
 });
 

@@ -79,6 +79,7 @@ export const api = {
   deletePersonalProfile: (pid) => req(`/api/settings/profiles/${pid}`, { method: 'DELETE' }),
   selectModel: (key) => req('/api/settings/select-model', { method: 'POST', body: JSON.stringify({ key }) }),
   testAI: (data) => req('/api/settings/test-ai', { method: 'POST', body: JSON.stringify(data || {}) }),
+  checkPersonalBalance: (data) => req('/api/settings/balance', { method: 'POST', body: JSON.stringify(data || {}) }),
 
   // 管理员后台
   getAdminOverview: () => req('/api/admin/overview'),
@@ -89,6 +90,7 @@ export const api = {
   saveSharedAIProfile: (data) => req('/api/admin/shared-ai/profiles', { method: 'POST', body: JSON.stringify(data) }),
   deleteSharedAIProfile: (pid) => req(`/api/admin/shared-ai/profiles/${pid}`, { method: 'DELETE' }),
   testSharedAI: (data) => req('/api/admin/shared-ai/test', { method: 'POST', body: JSON.stringify(data || {}) }),
+  checkSharedBalance: (data) => req('/api/admin/shared-ai/balance', { method: 'POST', body: JSON.stringify(data || {}) }),
 };
 
 // 回合推演走 SSE 流

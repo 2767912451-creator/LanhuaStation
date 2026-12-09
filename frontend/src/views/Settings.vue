@@ -60,6 +60,13 @@
             <div><b>Key：</b>{{ p.keyMask || '未填写' }} · {{ p.stream !== false ? '流式' : '非流式' }}</div>
             <div><b>策略：</b>{{ modeName(p.entityMode) }} · 历史 {{ p.historyTurns === 0 ? '全部' : `${p.historyTurns}轮` }} · 上限 {{ p.maxTokens }}</div>
           </div>
+          <div v-if="balanceMap[p.id]" class="balance-pill" :class="{ ok: balanceMap[p.id].ok, warn: !balanceMap[p.id].ok }">
+            <template v-if="balanceMap[p.id].ok">
+              💰 {{ balanceMap[p.id].summary }}
+              <span v-if="balanceMap[p.id].expiresAt > 0"> · 有效期至 {{ fmtExpire(balanceMap[p.id].expiresAt) }}</span>
+            </template>
+            <template v-else>⚠️ {{ balanceMap[p.id].error }}</template>
+          </div>
           <div class="p-actions">
             <el-button
               v-if="activeAiKey !== 'personal:' + p.id"
@@ -70,6 +77,7 @@
               @click="useProfile(p)"
             >设为当前</el-button>
             <el-button size="small" :loading="testingId === p.id" @click="testSavedProfile(p)">测试</el-button>
+            <el-button size="small" :loading="checkingBalanceId === p.id" :disabled="!p.ready" @click="checkProfileBalance(p)">💰 查余额</el-button>
             <el-button size="small" plain @click="openProfileDialog(p)">编辑</el-button>
             <el-button size="small" type="danger" plain @click="removeProfile(p)">删除</el-button>
           </div>
@@ -148,8 +156,12 @@
       <div v-if="formTestResult" :style="{ color: formTestResult.ok ? '#67c23a' : 'var(--omni-danger)', fontSize: '13px', marginBottom: '8px' }">
         {{ formTestResult.ok ? '✓ 连通成功：' + formTestResult.reply : '✗ ' + formTestResult.error }}
       </div>
+      <div v-if="formBalanceResult" :style="{ color: formBalanceResult.ok ? '#67c23a' : '#e6a23c', fontSize: '13px', marginBottom: '8px' }">
+        {{ formBalanceResult.ok ? '💰 ' + formBalanceResult.summary : '⚠️ ' + formBalanceResult.error }}
+      </div>
       <template #footer>
         <el-button :loading="formTesting" @click="testFormProfile">测试连通</el-button>
+        <el-button :loading="formCheckingBalance" @click="checkFormBalance">💰 查余额</el-button>
         <el-button @click="profileDialog = false">取消</el-button>
         <el-button type="primary" :loading="savingProfile" @click="saveProfile">保存方案</el-button>
       </template>
@@ -166,6 +178,8 @@ import { appSettings, applyDisplayVars, applyTheme, authState, loadAppSettings, 
 const loaded = ref(false);
 const saving = ref(false);
 const testingId = ref('');
+const checkingBalanceId = ref('');
+const balanceMap = reactive({});
 const hasApiConfigured = ref(false);
 const siteAiAvailable = ref(false);
 const sharedAiLabel = ref('');
@@ -178,6 +192,8 @@ const profileDialog = ref(false);
 const savingProfile = ref(false);
 const formTesting = ref(false);
 const formTestResult = ref(null);
+const formCheckingBalance = ref(false);
+const formBalanceResult = ref(null);
 const form = reactive({
   id: '',
   name: '',
@@ -227,6 +243,7 @@ async function load() {
 
 function openProfileDialog(p) {
   formTestResult.value = null;
+  formBalanceResult.value = null;
   if (p) {
     form.id = p.id;
     form.name = p.name || '';
@@ -317,6 +334,42 @@ async function testFormProfile() {
   }
 }
 
+function fmtExpire(ts) {
+  const ms = Number(ts) < 1e12 ? Number(ts) * 1000 : Number(ts);
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  return new Date(ms).toLocaleDateString('zh-CN');
+}
+
+async function checkProfileBalance(p) {
+  checkingBalanceId.value = p.id;
+  try {
+    const r = await api.checkPersonalBalance({ profileId: p.id });
+    balanceMap[p.id] = r;
+    if (r.ok) ElMessage.success(r.summary);
+    else ElMessage.warning(r.error || '无法获取余额');
+  } catch (e) {
+    const err = { ok: false, error: e.message || '查余额失败' };
+    balanceMap[p.id] = err;
+    ElMessage.error(err.error);
+  } finally {
+    if (checkingBalanceId.value === p.id) checkingBalanceId.value = '';
+  }
+}
+
+async function checkFormBalance() {
+  formCheckingBalance.value = true;
+  formBalanceResult.value = null;
+  try {
+    const r = await api.checkPersonalBalance({ profileId: form.id, ai: { ...form } });
+    formBalanceResult.value = r;
+    if (form.id) balanceMap[form.id] = r;
+  } catch (e) {
+    formBalanceResult.value = { ok: false, error: e.message || '查余额失败' };
+  } finally {
+    formCheckingBalance.value = false;
+  }
+}
+
 async function saveDisplay() {
   if (!authState.user) {
     applyTheme(display.theme);
@@ -397,5 +450,23 @@ onMounted(load);
   gap: 6px;
   margin-top: auto;
   padding-top: 4px;
+}
+.balance-pill {
+  font-size: 12px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--omni-border);
+  line-height: 1.45;
+  word-break: break-word;
+}
+.balance-pill.ok {
+  background: rgba(103, 194, 58, 0.1);
+  border-color: rgba(103, 194, 58, 0.4);
+  color: #67c23a;
+}
+.balance-pill.warn {
+  background: rgba(230, 162, 60, 0.08);
+  border-color: rgba(230, 162, 60, 0.4);
+  color: #e6a23c;
 }
 </style>
